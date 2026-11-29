@@ -19,9 +19,116 @@ import {
 import { openConfirmModal, openModal } from './modal.js';
 import { renderPage } from './content.js';
 import { isEditModeActive, exitEditMode } from './reorganize.js';
-import { retryAfterVaultUnlock } from './vault.js';
+import { retryAfterVaultUnlock, promptUnlockVault } from './vault.js';
 
 let activeEditorCleanup = null;
+let suppressedGridPopstate = null;
+let isHandlingDirtyPopstate = false;
+
+/**
+ * Clear any pending suppressed popstate marker for closing a grid note.
+ */
+export function clearSuppressedGridPopstate() {
+  suppressedGridPopstate = null;
+}
+
+/**
+ * Consume a pending suppressed popstate marker if it matches the incoming plain grid state.
+ * @param {object|null|undefined} histState
+ * @returns {boolean}
+ */
+export function consumeSuppressedGridPopstate(histState) {
+  if (!suppressedGridPopstate) return false;
+  const pending = suppressedGridPopstate;
+  suppressedGridPopstate = null;
+  return Boolean(
+    histState &&
+    !histState.gridNote &&
+    histState.slug === pending.slug &&
+    (histState.location ?? null) === (pending.location ?? null)
+  );
+}
+
+function isSameGridPageState(histState, slug, location) {
+  return Boolean(
+    histState &&
+    histState.slug === slug &&
+    (histState.location ?? null) === (location ?? null)
+  );
+}
+
+/**
+ * Build a serializable history.state payload for an active Grid Note.
+ * @param {object} gridNote
+ * @param {{ deleted?: boolean }} [overrides]
+ * @returns {object}
+ */
+export function buildGridNoteHistoryState(gridNote, overrides = {}) {
+  return {
+    slug: gridNote.slug,
+    location: gridNote.location ?? null,
+    gridNote: {
+      groupIndex: gridNote.groupIndex,
+      itemIndex: gridNote.itemIndex,
+      isEncrypted: Boolean(gridNote.isEncrypted),
+      isNew: Boolean(gridNote.isNew),
+      title: gridNote.title ?? '',
+      parentIsGrid: Boolean(gridNote.parentIsGrid),
+      ...(overrides.deleted ? { deleted: true } : {}),
+    },
+  };
+}
+
+function isCurrentHistoryForGridNote(gn) {
+  return Boolean(
+    gn &&
+    isSameGridPageState(history.state, gn.slug, gn.location) &&
+    history.state?.gridNote
+  );
+}
+
+function isMatchingNoteType(item, isEncrypted) {
+  if (!item || typeof item !== 'object') return false;
+  if (isEncrypted) return item.enc_text != null;
+  return (
+    item.url == null &&
+    item.password == null &&
+    item.token == null &&
+    item.enc_text == null &&
+    typeof item.task_checked !== 'boolean'
+  );
+}
+
+/**
+ * Resolve a Grid Note item from a fetched Grid Page using its saved history metadata.
+ * @param {object|null|undefined} page
+ * @param {{ groupIndex?: number, itemIndex?: number|null, isEncrypted?: boolean, title?: string }} gridNoteState
+ * @returns {{ item: object, groupIndex: number, itemIndex: number }|null}
+ */
+export function resolveGridNoteItem(page, gridNoteState) {
+  if (!gridNoteState) return null;
+  const { groupIndex, itemIndex, isEncrypted, title } = gridNoteState;
+  const group = page?.groups?.[groupIndex];
+  if (!Array.isArray(group?.items)) return null;
+
+  if (itemIndex != null && group.items[itemIndex]) {
+    const atIdx = group.items[itemIndex];
+    if (isMatchingNoteType(atIdx, Boolean(isEncrypted)) && (!title || atIdx.title === title)) {
+      return { item: atIdx, groupIndex, itemIndex };
+    }
+  }
+
+  if (title) {
+    const foundIdx = group.items.findIndex(
+      it => isMatchingNoteType(it, Boolean(isEncrypted)) && it.title === title
+    );
+    if (foundIdx >= 0) {
+      return { item: group.items[foundIdx], groupIndex, itemIndex: foundIdx };
+    }
+  }
+
+  return null;
+}
 
 /**
  * Clean up any active inline note editor listeners and DOM state.
@@ -318,7 +425,7 @@ function createGridNoteActionMenu(gridNote, headerOptions = null) {
           );
           state.currentPage = await apiFetch(withLocation(`/pages/${encodeURIComponent(gridNote.slug)}`, gridNote.location));
           gridNote.itemIndex = null;
-          await closeActiveGridNote({ force: true });
+          await closeActiveGridNote({ force: true, deleted: true });
         } catch (err) {
           console.error('[ExoDeck] Failed to delete grid note:', err);
         }
@@ -337,7 +444,7 @@ function createGridNoteActionMenu(gridNote, headerOptions = null) {
 /**
  * Open a Grid Note (standard or encrypted) in full-screen Note view or editor mode.
  *
- * @param {{ item: object|null, itemIndex: number|null, groupIndex: number, slug: string, location?: string|null, isEncrypted?: boolean, initialMode?: 'view'|'edit' }} opts
+ * @param {{ item: object|null, itemIndex: number|null, groupIndex: number, slug: string, location?: string|null, isEncrypted?: boolean, initialMode?: 'view'|'edit', historyOp?: 'push'|'replace'|'none' }} opts
  */
 export async function openGridNoteView({
   item,
@@ -347,7 +454,9 @@ export async function openGridNoteView({
   location = null,
   isEncrypted = false,
   initialMode = 'view',
+  historyOp = 'push',
 }) {
+  clearSuppressedGridPopstate();
   const resolvedLocation = location ?? state.currentLocation ?? null;
   if (
     !state.currentPage ||
@@ -372,6 +481,10 @@ export async function openGridNoteView({
     ? ''
     : (isEncrypted ? (item.enc_text ?? '') : decodeNote(item.text ?? ''));
 
+  const parentIsGrid = historyOp === 'none'
+    ? Boolean(history.state?.gridNote?.parentIsGrid)
+    : (isSameGridPageState(history.state, slug, resolvedLocation) && !history.state?.gridNote);
+
   state.activeGridNote = {
     item,
     itemIndex,
@@ -386,7 +499,18 @@ export async function openGridNoteView({
     rawMarkdown,
     isEditing: false,
     requestClose: null,
+    isDirty: null,
+    parentIsGrid,
+    historyState: null,
   };
+
+  const histState = buildGridNoteHistoryState(state.activeGridNote);
+  state.activeGridNote.historyState = histState;
+  if (historyOp === 'push') {
+    history.pushState(histState, '', buildPagePath(slug, resolvedLocation));
+  } else if (historyOp === 'replace') {
+    history.replaceState(histState, '', buildPagePath(slug, resolvedLocation));
+  }
 
   setHeaderBreadcrumbs({ pageName, groupTitle, isEncrypted });
   updateSidebarVisibility('note');
@@ -414,9 +538,9 @@ export async function openGridNoteView({
 
 /**
  * Exit full-screen Grid Note view/editor and return to the parent Grid Page.
- * @param {{ force?: boolean }} [opts]
+ * @param {{ force?: boolean, fromPopstate?: boolean, deleted?: boolean }} [opts]
  */
-export async function closeActiveGridNote({ force = false } = {}) {
+export async function closeActiveGridNote({ force = false, fromPopstate = false, deleted = false } = {}) {
   const gn = state.activeGridNote;
   if (!gn) return;
 
@@ -425,8 +549,14 @@ export async function closeActiveGridNote({ force = false } = {}) {
     return;
   }
 
+  const { groupIndex, itemIndex, slug, location, parentIsGrid } = gn;
+  const shouldSyncHistory = !fromPopstate && isCurrentHistoryForGridNote(gn);
+  if (shouldSyncHistory && deleted) {
+    const deletedState = buildGridNoteHistoryState(gn, { deleted: true });
+    history.replaceState(deletedState, '', buildPagePath(slug, location));
+  }
+
   cleanupActiveNoteEditor();
-  const { groupIndex, itemIndex, slug, location } = gn;
   state.activeGridNote = null;
   setHeaderBreadcrumbs(null);
 
@@ -451,6 +581,161 @@ export async function closeActiveGridNote({ force = false } = {}) {
       itemEl?.classList.add('item--focused');
     }
   }
+
+  if (shouldSyncHistory) {
+    if (parentIsGrid) {
+      suppressedGridPopstate = { slug, location: location ?? null };
+      history.back();
+    } else {
+      history.replaceState({ slug, location: location ?? null }, '', buildPagePath(slug, location));
+    }
+  }
+}
+
+async function normalizeToGridPage(slug, resolvedLocation, loadPageFn) {
+  if (
+    state.activeGridNote &&
+    isSameGridPageState(
+      { slug: state.activeGridNote.slug, location: state.activeGridNote.location },
+      slug,
+      resolvedLocation
+    )
+  ) {
+    await closeActiveGridNote({ force: true, fromPopstate: true });
+  } else if (
+    state.currentSlug !== slug ||
+    (state.currentLocation ?? null) !== resolvedLocation ||
+    !state.currentPage ||
+    state.activeGridNote
+  ) {
+    await loadPageFn(slug, resolvedLocation, 'none');
+  }
+  history.replaceState({ slug, location: resolvedLocation }, '', buildPagePath(slug, resolvedLocation));
+}
+
+async function restoreGridNoteFromHistory(targetState, loadPageFn, historyOp = 'none') {
+  const slug = targetState.slug;
+  const resolvedLocation = targetState.location ?? null;
+  const gnState = targetState.gridNote;
+
+  if (!gnState || gnState.isNew || gnState.deleted) {
+    await normalizeToGridPage(slug, resolvedLocation, loadPageFn);
+    return;
+  }
+
+  if (
+    state.currentSlug !== slug ||
+    (state.currentLocation ?? null) !== resolvedLocation ||
+    !state.currentPage
+  ) {
+    await loadPageFn(slug, resolvedLocation, 'none');
+  }
+
+  let resolved = resolveGridNoteItem(state.currentPage, gnState);
+  if (!resolved) {
+    await normalizeToGridPage(slug, resolvedLocation, loadPageFn);
+    return;
+  }
+
+  if (gnState.isEncrypted && resolved.item.locked === true) {
+    if (state.activeGridNote) {
+      await closeActiveGridNote({ force: true, fromPopstate: true });
+    }
+    const unlocked = await promptUnlockVault(resolvedLocation, { refreshPage: false });
+    if (
+      historyOp === 'none' &&
+      (
+        !isSameGridPageState(history.state, slug, resolvedLocation) ||
+        !history.state?.gridNote ||
+        history.state.gridNote.groupIndex !== gnState.groupIndex ||
+        history.state.gridNote.itemIndex !== gnState.itemIndex ||
+        (history.state.gridNote.title ?? '') !== (gnState.title ?? '')
+      )
+    ) {
+      return;
+    }
+    if (!unlocked) {
+      await normalizeToGridPage(slug, resolvedLocation, loadPageFn);
+      return;
+    }
+    state.currentPage = await apiFetch(withLocation(`/pages/${encodeURIComponent(slug)}`, resolvedLocation));
+    resolved = resolveGridNoteItem(state.currentPage, gnState);
+    if (!resolved || resolved.item.locked === true) {
+      await normalizeToGridPage(slug, resolvedLocation, loadPageFn);
+      return;
+    }
+  }
+
+  await openGridNoteView({
+    item: resolved.item,
+    itemIndex: resolved.itemIndex,
+    groupIndex: resolved.groupIndex,
+    slug,
+    location: resolvedLocation,
+    isEncrypted: Boolean(gnState.isEncrypted),
+    initialMode: 'view',
+    historyOp,
+  });
+}
+
+/**
+ * Handle browser popstate events, including Grid Note Back/Forward navigation and dirty editor confirmation.
+ * @param {PopStateEvent} event
+ * @param {(slug: string, location?: string|null, historyOp?: string) => Promise<void>} loadPageFn
+ */
+export async function handleGridNotePopState(event, loadPageFn) {
+  if (consumeSuppressedGridPopstate(event.state)) return;
+
+  const gn = state.activeGridNote;
+  if (gn?.isEditing && gn.isDirty?.()) {
+    const targetState = event.state;
+    const noteHistState = gn.historyState ?? buildGridNoteHistoryState(gn);
+    history.pushState(noteHistState, '', buildPagePath(gn.slug, gn.location));
+    if (isHandlingDirtyPopstate) return;
+
+    isHandlingDirtyPopstate = true;
+    let discard;
+    try {
+      discard = await openConfirmModal();
+    } finally {
+      isHandlingDirtyPopstate = false;
+    }
+    if (!discard) return;
+
+    if (isSameGridPageState(targetState, gn.slug, gn.location) && !targetState?.gridNote) {
+      await closeActiveGridNote({ force: true });
+      return;
+    }
+
+    cleanupActiveNoteEditor();
+    state.activeGridNote = null;
+    setHeaderBreadcrumbs(null);
+    if (targetState?.slug) {
+      if (targetState.gridNote) {
+        await restoreGridNoteFromHistory(targetState, loadPageFn, 'replace');
+      } else {
+        await loadPageFn(targetState.slug, targetState.location ?? null, 'replace');
+      }
+    } else {
+      history.back();
+    }
+    return;
+  }
+
+  const targetState = event.state;
+  if (!targetState?.slug) return;
+
+  if (targetState.gridNote) {
+    await restoreGridNoteFromHistory(targetState, loadPageFn, 'none');
+    return;
+  }
+
+  if (gn && isSameGridPageState(targetState, gn.slug, gn.location)) {
+    await closeActiveGridNote({ force: true, fromPopstate: true });
+    return;
+  }
+
+  await loadPageFn(targetState.slug, targetState.location ?? null, 'none');
 }
 
 /**
@@ -1494,6 +1779,7 @@ export function openInlineNoteEditor({
     if (effectiveGridNote) {
       effectiveGridNote.isEditing = false;
       effectiveGridNote.requestClose = null;
+      effectiveGridNote.isDirty = null;
     }
     document.getElementById('content')?.classList.remove('content--editing');
   }
@@ -1522,6 +1808,7 @@ export function openInlineNoteEditor({
 
   if (effectiveGridNote) {
     effectiveGridNote.requestClose = requestCancel;
+    effectiveGridNote.isDirty = isDirty;
   }
 
   // Cancel
@@ -1587,6 +1874,16 @@ export function openInlineNoteEditor({
         effectiveGridNote.isNew = false;
         effectiveGridNote.title = title;
         effectiveGridNote.rawMarkdown = body;
+
+        const updatedHistState = buildGridNoteHistoryState(effectiveGridNote);
+        effectiveGridNote.historyState = updatedHistState;
+        if (isCurrentHistoryForGridNote(effectiveGridNote)) {
+          history.replaceState(
+            updatedHistState,
+            '',
+            buildPagePath(effectiveGridNote.slug, effectiveGridNote.location)
+          );
+        }
 
         cleanup();
         renderNoteContent(freshPage);
