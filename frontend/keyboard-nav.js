@@ -243,7 +243,15 @@ async function handleResultClick(li) {
   const groupIndex = Number(li.dataset.groupIndex);
   const itemIndex = Number(li.dataset.itemIndex);
 
-  await loadPage(slug, location);
+  const alreadyOnTargetGrid =
+    state.currentSlug === slug &&
+    (state.currentLocation ?? null) === (location ?? null) &&
+    !state.activeGridNote &&
+    history.state?.slug === slug &&
+    (history.state?.location ?? null) === (location ?? null) &&
+    !history.state?.gridNote;
+
+  await loadPage(slug, location, alreadyOnTargetGrid ? 'replace' : 'push');
 
   // After `loadPage`, the full page is in `state.currentPage`
   const page = state.currentPage;

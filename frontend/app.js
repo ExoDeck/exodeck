@@ -4,6 +4,7 @@
  */
 
 import { initSidebar, loadPage } from './sidebar.js';
+import { handleGridNotePopState } from './note.js';
 import { initTheme } from './theme.js';
 import { initKeyNav } from './keyboard-nav.js';
 import { initOutlineNav } from './outline-nav.js';
@@ -238,9 +239,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   // Handle browser back/forward navigation
   window.addEventListener('popstate', (event) => {
-    if (event.state?.slug) {
-      loadPage(event.state.slug, event.state.location ?? null, 'none').catch(console.error);
-    }
+    void handleGridNotePopState(event, loadPage).catch(console.error);
   });
 
   // Deep-link: navigate to the page indicated by the current URL on first load

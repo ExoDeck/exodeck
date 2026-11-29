@@ -8,7 +8,7 @@ import {
   handleTreeNavEnd
 } from './ui-utils.js';
 import { renderPage } from './content.js';
-import { openInlineNoteEditor, printNotePage, closeActiveGridNote, cleanupActiveNoteEditor } from './note.js';
+import { openInlineNoteEditor, printNotePage, closeActiveGridNote, cleanupActiveNoteEditor, clearSuppressedGridPopstate } from './note.js';
 import { fetchWhiteboardPage, createWhiteboardPage, printWhiteboardPage, unmountWhiteboard } from './whiteboard.js';
 import { fetchBpmnPage, createBpmnPage, printBpmnPage, unmountBpmn } from './bpmn.js';
 import { openModal, openConfirmModal } from './modal.js';
@@ -1380,6 +1380,9 @@ async function fetchJsonPage(slug, resolvedLocation) {
  */
 export async function loadPage(slug, location = null, historyOp = 'push') {
   try {
+    if (historyOp !== 'none') {
+      clearSuppressedGridPopstate();
+    }
     const resolvedLocation = location ?? state.currentLocation ?? state.pages.find(p => p.slug === slug)?.location ?? null;
     const pageMeta = state.pages.find(
       p => p.slug === slug && (p.location ?? "") === (resolvedLocation ?? "")
