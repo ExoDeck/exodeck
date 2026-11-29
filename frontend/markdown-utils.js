@@ -1,5 +1,6 @@
 import { state, isHelpWorkspace } from './app.js';
 import { initMermaidViewer } from './mermaid-viewer.js';
+import { registerUnsavedChangesGuard } from './ui-utils.js';
 
 let rendererInitialized = false;
 let depsLoadingPromise = null;
@@ -910,6 +911,8 @@ function initTableEditing(containerElement) {
     let isEditing = false;
     let isAutoSum = false;
     let originalHTML = '';
+    let editingInitialHTML = '';
+    let unregisterTableGuard = null;
     let insertColIndex = -1;
     let resizeRaf = null;
 
@@ -1127,12 +1130,21 @@ function initTableEditing(containerElement) {
       if (isAutoSum) updateAutoSum();
       updateActionsPosition();
 
+      editingInitialHTML = table.innerHTML;
+      unregisterTableGuard?.();
+      unregisterTableGuard = registerUnsavedChangesGuard(
+        () => isEditing && table.innerHTML !== editingInitialHTML,
+        { element: table }
+      );
+
       const cells = table.querySelectorAll('th, td');
       if (cells.length > 0) cells[0].focus();
     });
 
     cancelBtn.addEventListener('click', () => {
       isEditing = false;
+      unregisterTableGuard?.();
+      unregisterTableGuard = null;
       wrapper.classList.remove('md-table-editing');
       editBtn.style.display = isReadOnlyDoc ? 'none' : '';
       cancelBtn.style.display = 'none';
@@ -1291,6 +1303,8 @@ function initTableEditing(containerElement) {
           await saveActiveNoteMarkdown(newRaw);
 
           isEditing = false;
+          unregisterTableGuard?.();
+          unregisterTableGuard = null;
           wrapper.classList.remove('md-table-editing');
           editBtn.style.display = isReadOnlyDoc ? 'none' : '';
           cancelBtn.style.display = 'none';

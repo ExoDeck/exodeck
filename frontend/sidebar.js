@@ -5,7 +5,8 @@ import {
   showErrorBubble,
   createEditorActionButtons,
   handleTreeNavArrowDown,
-  handleTreeNavEnd
+  handleTreeNavEnd,
+  registerUnsavedChangesGuard
 } from './ui-utils.js';
 import { renderPage } from './content.js';
 import { openInlineNoteEditor, printNotePage, closeActiveGridNote, cleanupActiveNoteEditor, clearSuppressedGridPopstate } from './note.js';
@@ -1613,7 +1614,11 @@ export function createGridPage(targetLocation = null) {
 
   titleEl?.focus();
 
+  let unregisterUnloadGuard = null;
+
   const cleanup = () => {
+    unregisterUnloadGuard?.();
+    unregisterUnloadGuard = null;
     document.removeEventListener('keydown', onKeyDown, { capture: true });
     if (titleEl) {
       titleEl.removeEventListener('keydown', onTitleKeyDown);
@@ -1698,6 +1703,7 @@ export function createGridPage(targetLocation = null) {
   };
 
   const isDirty = () => Boolean(titleEl?.textContent.trim());
+  unregisterUnloadGuard = registerUnsavedChangesGuard(isDirty, { element: saveBtn });
 
   const requestCancel = async () => {
     if (isDirty()) {

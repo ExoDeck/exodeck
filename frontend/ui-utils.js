@@ -578,4 +578,70 @@ export function handleTreeNavEnd({ getVisibleItems, setFocusedItem, event }) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Unsaved changes browser close / reload guard
+// ---------------------------------------------------------------------------
+
+const unsavedChangesGuards = new Set();
+let beforeUnloadListenerAttached = false;
+
+function handleBeforeUnload(event) {
+  if (hasUnsavedChanges()) {
+    event.preventDefault();
+    event.returnValue = '';
+  }
+}
+
+function syncBeforeUnloadListener() {
+  if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+  if (unsavedChangesGuards.size > 0 && !beforeUnloadListenerAttached) {
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    beforeUnloadListenerAttached = true;
+  } else if (unsavedChangesGuards.size === 0 && beforeUnloadListenerAttached) {
+    window.removeEventListener('beforeunload', handleBeforeUnload);
+    beforeUnloadListenerAttached = false;
+  }
+}
+
+/**
+ * Returns true if any registered active editor reports unsaved changes.
+ * Automatically prunes guards whose DOM element is no longer connected.
+ * @returns {boolean}
+ */
+export function hasUnsavedChanges() {
+  let dirty = false;
+  for (const entry of Array.from(unsavedChangesGuards)) {
+    if (entry.element && !entry.element.isConnected) {
+      unsavedChangesGuards.delete(entry);
+      continue;
+    }
+    try {
+      if (entry.isDirtyFn()) {
+        dirty = true;
+      }
+    } catch {
+      // Ignore transient errors from tearing down editors
+    }
+  }
+  syncBeforeUnloadListener();
+  return dirty;
+}
+
+/**
+ * Register a dirty-state checker to guard against accidental browser tab/window close.
+ * @param {() => boolean} isDirtyFn
+ * @param {{ element?: Element|null }} [options]
+ * @returns {() => void} Unregister callback
+ */
+export function registerUnsavedChangesGuard(isDirtyFn, { element = null } = {}) {
+  const entry = { isDirtyFn, element };
+  unsavedChangesGuards.add(entry);
+  syncBeforeUnloadListener();
+  return () => {
+    unsavedChangesGuards.delete(entry);
+    syncBeforeUnloadListener();
+  };
+}
+
+
 

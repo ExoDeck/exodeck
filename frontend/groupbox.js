@@ -3,7 +3,7 @@ import { state, apiFetch, withLocation, isHelpWorkspace } from './app.js';
 import { openModal, openConfirmModal } from './modal.js';
 import { renderPage, focusGridGroupCard } from './content.js';
 import { moveGroupToPage } from './reorganize.js';
-import { parseApiError } from './ui-utils.js';
+import { parseApiError, registerUnsavedChangesGuard } from './ui-utils.js';
 import { renderMarkdownToElement, updateMarkdownCheckbox } from './markdown-utils.js';
 import { renderNoteItem, renderEncryptedNoteItem, openNoteWindow, openEncryptedNoteWindow } from './notes.js';
 import { buildInfoTable } from './note.js';
@@ -746,7 +746,11 @@ function buildStickyEditor({ card, initialTitle, initialText, fallbackTitle = 'S
     focusOrder[nextIdx]?.focus();
   };
 
+  const isStickyDirty = () => titleEl.textContent.trim() !== initialTitle || textarea.value !== initialText;
+  const unregisterUnloadGuard = registerUnsavedChangesGuard(isStickyDirty, { element: editorWrap });
+
   function cleanup() {
+    unregisterUnloadGuard();
     document.removeEventListener('keydown', onDocKeydown);
   }
 
@@ -767,8 +771,7 @@ function buildStickyEditor({ card, initialTitle, initialText, fallbackTitle = 'S
 
   const triggerCancel = async () => {
     if (isSaving) return;
-    const isDirty = titleEl.textContent.trim() !== initialTitle || textarea.value !== initialText;
-    if (isDirty) {
+    if (isStickyDirty()) {
       const activeBeforeModal = document.activeElement;
       const discard = await openConfirmModal();
       if (!discard) {

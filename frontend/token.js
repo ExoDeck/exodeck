@@ -1,6 +1,6 @@
 // token.js — Token item (PAT / API key) rendering and viewer/editor window
 import { state, apiFetch, withLocation } from './app.js';
-import { parseApiError, createWindowFrame, trapFocus } from './ui-utils.js';
+import { parseApiError, createWindowFrame, trapFocus, registerUnsavedChangesGuard } from './ui-utils.js';
 import { renderPage } from './content.js';
 import { promptUnlockVault, retryAfterVaultUnlock } from './vault.js';
 import { copyToClipboard } from './password.js';
@@ -539,6 +539,11 @@ export function openTokenWindow(item, itemIndex, groupIndex, slug, location = nu
       descInput.value !== origDesc;
   };
 
+  let unregisterUnloadGuard = registerUnsavedChangesGuard(
+    () => !editDiv.hidden && isDirty(),
+    { element: overlay }
+  );
+
   requestCancelEdit = async () => {
     if (isDirty()) {
       const discard = await openConfirmModal();
@@ -598,6 +603,8 @@ export function openTokenWindow(item, itemIndex, groupIndex, slug, location = nu
   }
 
   function closeWindow() {
+    unregisterUnloadGuard?.();
+    unregisterUnloadGuard = null;
     document.removeEventListener('keydown', onKeyDown);
     document.removeEventListener('exodeck:vault-locked', onVaultLocked);
     overlay.remove();

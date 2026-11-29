@@ -3,7 +3,7 @@ import { state, apiFetch, withLocation } from './app.js';
 import { renderPage } from './content.js';
 import { renderMarkdownToElement } from './markdown-utils.js';
 import { openConfirmModal } from './modal.js';
-import { createWindowFrame, trapFocus } from './ui-utils.js';
+import { createWindowFrame, trapFocus, registerUnsavedChangesGuard } from './ui-utils.js';
 
 /**
  * Decode a Base64-encoded UTF-8 string.
@@ -289,6 +289,11 @@ export function openTaskWindow(item, itemIndex, groupIndex, slug, location, init
       completedInput.checked !== origCompleted;
   };
 
+  let unregisterUnloadGuard = registerUnsavedChangesGuard(
+    () => !editDiv.hidden && isEditDirty(),
+    { element: overlay }
+  );
+
   async function requestCancelEdit() {
     if (isEditDirty()) {
       const discard = await openConfirmModal();
@@ -329,6 +334,8 @@ export function openTaskWindow(item, itemIndex, groupIndex, slug, location, init
   }
 
   function closeWindow() {
+    unregisterUnloadGuard?.();
+    unregisterUnloadGuard = null;
     document.removeEventListener('keydown', onKeyDown);
     overlay.remove();
     restoreFocus();
@@ -463,7 +470,11 @@ export function openAddTaskModal(onSave) {
     titleInput.focus();
   }
 
+  let unregisterUnloadGuard = null;
+
   function close() {
+    unregisterUnloadGuard?.();
+    unregisterUnloadGuard = null;
     document.removeEventListener('keydown', onKeyDown);
     overlay.remove();
   }
@@ -489,6 +500,7 @@ export function openAddTaskModal(onSave) {
   }
 
   const isDirty = () => Boolean(titleInput.value.trim() || descArea.value.trim() || dueDateInput.value);
+  unregisterUnloadGuard = registerUnsavedChangesGuard(isDirty, { element: overlay });
 
   async function requestClose() {
     if (isDirty()) {

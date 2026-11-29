@@ -3,6 +3,7 @@ import { state, apiFetch, withLocation, isHelpWorkspace } from './app.js';
 import { renderMarkdownToElement, updateMarkdownCheckbox } from './markdown-utils.js';
 import { promptUnlockVault, retryAfterVaultUnlock } from './vault.js';
 import { decodeNote, encodeNote, openGridNoteView } from './note.js';
+import { registerUnsavedChangesGuard } from './ui-utils.js';
 
 /**
  * Open a full-screen viewer/editor for a grid note.
@@ -36,6 +37,16 @@ function renderGenericNoteItem({ isEncrypted, item, itemIndex, groupIndex, slug,
   let inlineOriginalText = isEncrypted ? (item.enc_text ?? '') : decodeNote(item.text ?? '');
   let inlineCurrentText = inlineOriginalText;
   let inlineHasCheckboxChanges = false;
+  let unregisterCheckboxGuard = null;
+
+  const syncCheckboxUnloadGuard = () => {
+    if (inlineHasCheckboxChanges && !unregisterCheckboxGuard) {
+      unregisterCheckboxGuard = registerUnsavedChangesGuard(() => inlineHasCheckboxChanges, { element: li });
+    } else if (!inlineHasCheckboxChanges && unregisterCheckboxGuard) {
+      unregisterCheckboxGuard();
+      unregisterCheckboxGuard = null;
+    }
+  };
 
   async function persistInlineChanges() {
     try {
@@ -45,6 +56,7 @@ function renderGenericNoteItem({ isEncrypted, item, itemIndex, groupIndex, slug,
         : { title: item.title, text: payloadText };
       inlineOriginalText = inlineCurrentText;
       inlineHasCheckboxChanges = false;
+      syncCheckboxUnloadGuard();
       if (isEncrypted) {
         item.enc_text = payloadText;
       } else {
@@ -170,6 +182,7 @@ function renderGenericNoteItem({ isEncrypted, item, itemIndex, groupIndex, slug,
 
       inlineCurrentText = updateMarkdownCheckbox(inlineCurrentText, idx, e.target.checked);
       inlineHasCheckboxChanges = (inlineCurrentText !== inlineOriginalText);
+      syncCheckboxUnloadGuard();
       if (isEncrypted) {
         item.enc_text = inlineCurrentText;
       } else {
@@ -191,6 +204,7 @@ function renderGenericNoteItem({ isEncrypted, item, itemIndex, groupIndex, slug,
         inlineOriginalText = currentText;
         inlineCurrentText = currentText;
         inlineHasCheckboxChanges = false;
+        syncCheckboxUnloadGuard();
         void renderMarkdownToElement(inlineCurrentText, body);
       }
     } else {
