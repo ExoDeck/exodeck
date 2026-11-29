@@ -9,11 +9,15 @@ import { isEditModeActive, enterEditMode, exitEditMode, reAttachIfActive } from 
 import { renderPageList, slugify, createPageActionMenu, updateSidebarVisibility, setHeaderBreadcrumbs } from './sidebar.js';
 import { openConfirmModal } from './modal.js';
 import { fetchVaultStatus, getVaultMenuAction } from './vault.js';
+import { registerUnsavedChangesGuard } from './ui-utils.js';
 
 let editEscListener = null;
 let titleEditEnterListener = null;
+let gridEditUnloadCleanup = null;
 
 function detachEditEscListener() {
+  gridEditUnloadCleanup?.();
+  gridEditUnloadCleanup = null;
   if (editEscListener) {
     document.removeEventListener('keydown', editEscListener);
     editEscListener = null;
@@ -91,8 +95,10 @@ export function startInlineGroupCreation(groupType = 'group') {
   titleEl.focus();
 
   let isSaving = false;
+  const unregisterUnloadGuard = registerUnsavedChangesGuard(() => Boolean(titleEl.textContent.trim()), { element: card });
 
   const cancel = () => {
+    unregisterUnloadGuard();
     renderPage(state.currentPage);
   };
 
@@ -114,10 +120,12 @@ export function startInlineGroupCreation(groupType = 'group') {
       state.currentPage = updated;
 
       const newIndex = res?.group_index ?? (updated.groups?.length ? updated.groups.length - 1 : null);
+      unregisterUnloadGuard();
       renderPage(state.currentPage);
       focusGridGroupCard(newIndex);
     } catch (err) {
       console.error(err);
+      unregisterUnloadGuard();
       renderPage(state.currentPage);
     }
   };
@@ -370,6 +378,10 @@ function setupPageActions(page) {
     detachEditEscListener();
     editEscListener = onEditEscape;
     document.addEventListener('keydown', editEscListener);
+    gridEditUnloadCleanup = registerUnsavedChangesGuard(
+      () => isEditModeActive() && isGridEditDirty(),
+      { element: saveBtn }
+    );
   };
 
   const startEdit = () => {
@@ -441,11 +453,10 @@ function setupPageActions(page) {
 
   detachEditEscListener();
   detachTitleEditEnterListener();
+  renderActionBar();
   if (isEditModeActive()) {
     attachEditEscListener();
   }
-
-  renderActionBar();
 }
 
 function createAddGroupControl() {

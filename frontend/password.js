@@ -1,6 +1,6 @@
 // password.js — Password item rendering and viewer/editor window
 import { state, apiFetch, withLocation } from './app.js';
-import { parseApiError, createWindowFrame, trapFocus } from './ui-utils.js';
+import { parseApiError, createWindowFrame, trapFocus, registerUnsavedChangesGuard } from './ui-utils.js';
 import { renderPage } from './content.js';
 import { promptUnlockVault, retryAfterVaultUnlock } from './vault.js';
 import { openPasswordGeneratorModal, calculateEntropy } from './password-generator.js';
@@ -1247,6 +1247,11 @@ export function openPasswordWindow(item, itemIndex, groupIndex, slug, location =
       otpInput.value !== origOtp;
   };
 
+  let unregisterUnloadGuard = registerUnsavedChangesGuard(
+    () => !editDiv.hidden && isDirty(),
+    { element: overlay }
+  );
+
   requestCancelEdit = async () => {
     if (isDirty()) {
       const discard = await openConfirmModal();
@@ -1321,6 +1326,8 @@ export function openPasswordWindow(item, itemIndex, groupIndex, slug, location =
   }
 
   function closeWindow() {
+    unregisterUnloadGuard?.();
+    unregisterUnloadGuard = null;
     stopOtpTimer();
     document.removeEventListener('keydown', onKeyDown);
     document.removeEventListener('exodeck:vault-locked', onVaultLocked);

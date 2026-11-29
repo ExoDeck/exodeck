@@ -12,7 +12,7 @@
  *   if (values) { ... }
  */
 
-import { trapFocus } from './ui-utils.js';
+import { trapFocus, registerUnsavedChangesGuard } from './ui-utils.js';
 
 /**
  * @typedef {Object} ModalField
@@ -194,12 +194,16 @@ export function openModal({ title, fields = [], contentNode = null, confirmLabel
 
     const initialValues = Object.fromEntries(inputs.map(i => [i.name, i.value]));
     const isDirty = () => inputs.some(i => i.value !== initialValues[i.name]);
+    const unregisterUnloadGuard = inputs.length > 0
+      ? registerUnsavedChangesGuard(isDirty, { element: overlay })
+      : () => {};
 
     const requestClose = async result => {
       if (result === null && isDirty()) {
         const discard = await openConfirmModal();
         if (!discard) return;
       }
+      unregisterUnloadGuard();
       overlay.remove();
       resolve(result);
     };

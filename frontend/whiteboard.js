@@ -2,7 +2,7 @@
 import { state, withLocation, refreshPages, isHelpWorkspace, showStyledConfirmModal } from './app.js';
 import { renderPageList, slugify, createPageActionMenu, updateSidebarVisibility, setHeaderBreadcrumbs, buildPagePath } from './sidebar.js';
 import { cleanupActiveNoteEditor } from './note.js';
-import { showErrorBubble, parseApiError, createEditorActionButtons, handleTabNavigation, navigateAfterPageCancel, validateNewPageTitle } from './ui-utils.js';
+import { showErrorBubble, parseApiError, createEditorActionButtons, handleTabNavigation, navigateAfterPageCancel, validateNewPageTitle, registerUnsavedChangesGuard } from './ui-utils.js';
 import { openConfirmModal } from './modal.js';
 
 // ---------------------------------------------------------------------------
@@ -119,8 +119,13 @@ let activeRoot = null;
 /** Track the active theme observer so we can disconnect when navigating away. */
 let activeThemeObserver = null;
 
+/** Track active beforeunload guard for whiteboard edit mode. */
+let activeWhiteboardUnloadCleanup = null;
+
 /** Unmount any previously mounted Excalidraw instance. */
 export function unmountWhiteboard() {
+  activeWhiteboardUnloadCleanup?.();
+  activeWhiteboardUnloadCleanup = null;
   if (activeThemeObserver) {
     activeThemeObserver.disconnect();
     activeThemeObserver = null;
@@ -323,6 +328,8 @@ async function enterEditMode(page, slug, location, deps, libraryItems, { focusCo
     actionsEl.innerHTML = '';
 
     const cancel = () => {
+      activeWhiteboardUnloadCleanup?.();
+      activeWhiteboardUnloadCleanup = null;
       document.removeEventListener('keydown', onKeyDown, { capture: true });
       if (titleEl) {
         titleEl.removeEventListener('keydown', onTitleKeyDown);
@@ -340,6 +347,9 @@ async function enterEditMode(page, slug, location, deps, libraryItems, { focusCo
       if (pendingScene.elements && JSON.stringify(pendingScene.elements) !== initialElementsJson) return true;
       return false;
     };
+
+    activeWhiteboardUnloadCleanup?.();
+    activeWhiteboardUnloadCleanup = registerUnsavedChangesGuard(isDirty, { element: container });
 
     const requestCancel = async () => {
       if (isDirty()) {
@@ -391,6 +401,8 @@ async function enterEditMode(page, slug, location, deps, libraryItems, { focusCo
           titleEl.classList.remove('content__title--editing');
         }
 
+        activeWhiteboardUnloadCleanup?.();
+        activeWhiteboardUnloadCleanup = null;
         document.removeEventListener('keydown', onKeyDown, { capture: true });
         renderWhiteboardView(updatedPage, state.currentSlug, location, deps, libraryItems);
       } catch (err) {
@@ -547,8 +559,12 @@ export function createWhiteboardPage(targetLocation = null) {
   // Focus title so the user can type the name while Excalidraw loads
   titleEl?.focus();
 
+  let unregisterUnloadGuard = null;
+
   const cleanup = () => {
     disposed = true;
+    unregisterUnloadGuard?.();
+    unregisterUnloadGuard = null;
     document.removeEventListener('keydown', onKeyDown, { capture: true });
     titleEl?.removeEventListener('keydown', onTitleKeyDown);
     titleEl?.removeEventListener('input', onTitleInput);
@@ -639,6 +655,7 @@ export function createWhiteboardPage(targetLocation = null) {
   };
 
   const isDirty = () => Boolean(titleEl?.textContent.trim()) || (pendingScene.elements && pendingScene.elements.length > 0);
+  unregisterUnloadGuard = registerUnsavedChangesGuard(isDirty, { element: saveBtn });
 
   const requestCancel = async () => {
     if (isDirty()) {

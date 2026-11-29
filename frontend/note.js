@@ -3,7 +3,7 @@ import { state, refreshPages, withLocation, apiFetch, isHelpWorkspace } from './
 import { renderMarkdownToElement, loadMarkdownDependencies } from './markdown-utils.js';
 import { prepareMermaidForPrint } from './mermaid-viewer.js';
 import { showImageManagerModal } from './media-modal.js';
-import { showErrorBubble, parseApiError } from './ui-utils.js';
+import { showErrorBubble, parseApiError, registerUnsavedChangesGuard } from './ui-utils.js';
 import { toggleOutlineSidebar, getIsSidebarOutlineActive, refreshOutlineSidebar } from './outline-nav.js';
 import {
   createPageActionMenu,
@@ -1745,10 +1745,14 @@ export function openInlineNoteEditor({
   document.addEventListener('mousemove', onMouseMove);
   document.addEventListener('mouseup', onMouseUp);
 
+  let unregisterUnloadGuard = null;
+
   function cleanup() {
     if (activeEditorCleanup === cleanup) {
       activeEditorCleanup = null;
     }
+    unregisterUnloadGuard?.();
+    unregisterUnloadGuard = null;
     if (afRequest) {
       cancelAnimationFrame(afRequest);
       afRequest = null;
@@ -1788,6 +1792,7 @@ export function openInlineNoteEditor({
   const initialTitle = titleEl?.textContent?.trim() ?? '';
   const initialBody = textarea.value;
   const isDirty = () => (titleEl?.textContent?.trim() ?? '') !== initialTitle || textarea.value !== initialBody;
+  unregisterUnloadGuard = registerUnsavedChangesGuard(isDirty, { element: container });
 
   const requestCancel = async (target = 'default') => {
     if (isDirty()) {

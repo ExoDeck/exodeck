@@ -2,7 +2,7 @@
 import { state, withLocation, refreshPages, isHelpWorkspace, showStyledConfirmModal } from './app.js';
 import { renderPageList, slugify, createPageActionMenu, updateSidebarVisibility, setHeaderBreadcrumbs, buildPagePath } from './sidebar.js';
 import { cleanupActiveNoteEditor } from './note.js';
-import { showErrorBubble, parseApiError, createEditorActionButtons, handleTabNavigation, navigateAfterPageCancel, validateNewPageTitle } from './ui-utils.js';
+import { showErrorBubble, parseApiError, createEditorActionButtons, handleTabNavigation, navigateAfterPageCancel, validateNewPageTitle, registerUnsavedChangesGuard } from './ui-utils.js';
 import { openConfirmModal } from './modal.js';
 
 // ---------------------------------------------------------------------------
@@ -86,9 +86,12 @@ async function loadBpmnDeps() {
 let activeInstance = null;
 let activeThemeObserver = null;
 let activeResizeObserver = null;
+let activeBpmnUnloadCleanup = null;
 
 /** Unmount and destroy any active bpmn-js viewer or modeler. */
 export function unmountBpmn() {
+  activeBpmnUnloadCleanup?.();
+  activeBpmnUnloadCleanup = null;
   if (activeThemeObserver) {
     activeThemeObserver.disconnect();
     activeThemeObserver = null;
@@ -422,6 +425,8 @@ async function enterEditMode(page, slug, location, deps, { focusContent = false 
 
     let onKeyDown;
     const cancel = () => {
+      activeBpmnUnloadCleanup?.();
+      activeBpmnUnloadCleanup = null;
       document.removeEventListener('keydown', onKeyDown, { capture: true });
       if (titleEl) {
         titleEl.removeEventListener('keydown', onTitleKeyDown);
@@ -436,6 +441,9 @@ async function enterEditMode(page, slug, location, deps, { focusContent = false 
 
     const initialTitle = originalPage['page-name'] ?? '';
     const isDirty = () => (titleEl?.textContent.trim() ?? '') !== initialTitle || isDiagramDirty;
+
+    activeBpmnUnloadCleanup?.();
+    activeBpmnUnloadCleanup = registerUnsavedChangesGuard(isDirty, { element: container });
 
     const requestCancel = async () => {
       if (isDirty()) {
@@ -496,6 +504,8 @@ async function enterEditMode(page, slug, location, deps, { focusContent = false 
           titleEl.classList.remove('content__title--editing');
         }
 
+        activeBpmnUnloadCleanup?.();
+        activeBpmnUnloadCleanup = null;
         document.removeEventListener('keydown', onKeyDown, { capture: true });
         await renderBpmnView(updatedPage, state.currentSlug, location, deps);
       } catch (err) {
@@ -625,8 +635,11 @@ export function createBpmnPage(targetLocation = null) {
   titleEl?.focus();
 
   let onKeyDown;
+  let unregisterUnloadGuard = null;
   const cleanup = () => {
     disposed = true;
+    unregisterUnloadGuard?.();
+    unregisterUnloadGuard = null;
     document.removeEventListener('keydown', onKeyDown, { capture: true });
     titleEl?.removeEventListener('keydown', onTitleKeyDown);
     titleEl?.removeEventListener('input', onTitleInput);
@@ -729,6 +742,7 @@ export function createBpmnPage(targetLocation = null) {
 
   let isDiagramDirty = false;
   const isDirty = () => Boolean(titleEl?.textContent.trim()) || isDiagramDirty;
+  unregisterUnloadGuard = registerUnsavedChangesGuard(isDirty, { element: saveBtn });
 
   const requestCancel = async () => {
     if (isDirty()) {
