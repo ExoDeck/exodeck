@@ -8,12 +8,14 @@ import { renderBpmnPage, unmountBpmn } from './bpmn.js';
 import { isEditModeActive, enterEditMode, exitEditMode, reAttachIfActive } from './reorganize.js';
 import { renderPageList, slugify, createPageActionMenu, updateSidebarVisibility, setHeaderBreadcrumbs } from './sidebar.js';
 import { openConfirmModal } from './modal.js';
-import { fetchVaultStatus, getVaultMenuAction } from './vault.js';
+import { ensureVaultUnlocked, fetchVaultStatus, getVaultMenuAction, isGridPage } from './vault.js';
 import { registerUnsavedChangesGuard } from './ui-utils.js';
 
 let editEscListener = null;
 let titleEditEnterListener = null;
 let gridEditUnloadCleanup = null;
+let activateCurrentGridEdit = null;
+let isStartingGridEdit = false;
 
 function detachEditEscListener() {
   gridEditUnloadCleanup?.();
@@ -247,6 +249,24 @@ function enterEditUI(editBtn) {
   });
 }
 
+function pageHasSensitiveItems(page) {
+  return (page?.groups ?? []).some(group =>
+    (group?.items ?? []).some(item =>
+      item?.locked === true ||
+      item?.password != null ||
+      item?.otp_secret != null ||
+      item?.enc_text != null ||
+      item?.token != null
+    )
+  );
+}
+
+function pageHasLockedItems(page) {
+  return (page?.groups ?? []).some(group =>
+    (group?.items ?? []).some(item => item?.locked === true)
+  );
+}
+
 function sortPageGroupsAlphabetically(page) {
   page.groups.sort((a, b) => (a.title ?? '').localeCompare(b.title ?? '', undefined, { sensitivity: 'base' }));
   for (const group of page.groups) {
@@ -302,6 +322,7 @@ function setupPageActions(page) {
 
   actionsEl.innerHTML = '';
   if (isHelpWorkspace(state.currentLocation)) {
+    activateCurrentGridEdit = null;
     detachEditEscListener();
     return;
   }
@@ -384,11 +405,46 @@ function setupPageActions(page) {
     );
   };
 
-  const startEdit = () => {
+  const activateEdit = () => {
     enterEditMode();
     renderActionBar();
     enterEditUI(saveBtn);
     attachEditEscListener();
+  };
+  activateCurrentGridEdit = activateEdit;
+
+  const startEdit = async () => {
+    if (isEditModeActive() || isStartingGridEdit) return;
+    const targetSlug = state.currentSlug;
+    const targetLocation = state.currentLocation ?? null;
+
+    if (pageHasSensitiveItems(state.currentPage)) {
+      isStartingGridEdit = true;
+      try {
+        const unlocked = await ensureVaultUnlocked(targetLocation);
+        if (!unlocked) return;
+        if (state.currentSlug !== targetSlug || (state.currentLocation ?? null) !== targetLocation || !isGridPage()) {
+          return;
+        }
+        // Guard against the vault having been unlocked elsewhere while this tab still holds masked placeholders
+        if (pageHasLockedItems(state.currentPage)) {
+          state.currentPage = await apiFetch(withLocation(`/pages/${encodeURIComponent(targetSlug)}`, targetLocation));
+          if (state.currentSlug !== targetSlug || (state.currentLocation ?? null) !== targetLocation) {
+            return;
+          }
+          renderPage(state.currentPage);
+        }
+      } catch (err) {
+        console.error('[ExoDeck] Failed to unlock vault before editing:', err);
+        return;
+      } finally {
+        isStartingGridEdit = false;
+      }
+    }
+
+    if (!isEditModeActive() && state.currentSlug === targetSlug && (state.currentLocation ?? null) === targetLocation && isGridPage()) {
+      activateCurrentGridEdit?.();
+    }
   };
 
   const renderActionBar = () => {
@@ -406,7 +462,7 @@ function setupPageActions(page) {
             label: 'Edit',
             shortcut: 'e',
             title: 'Edit (e)',
-            onClick: () => startEdit(),
+            onClick: () => { void startEdit(); },
           });
         }
         const isCustomSort = state.currentPage?.custom_sort ?? false;
@@ -650,6 +706,7 @@ export function renderPage(page) {
 
   // Whiteboard pages have their own renderer
   if (page.page_type === 'whiteboard') {
+    activateCurrentGridEdit = null;
     detachEditEscListener();
     if (isEditModeActive()) exitEditMode();
     unmountBpmn();
@@ -664,6 +721,7 @@ export function renderPage(page) {
 
   // Business Process pages have their own renderer
   if (page.page_type === 'bpmn') {
+    activateCurrentGridEdit = null;
     detachEditEscListener();
     if (isEditModeActive()) exitEditMode();
     void renderBpmnPage(page, state.currentSlug, state.currentLocation);
@@ -676,6 +734,7 @@ export function renderPage(page) {
 
   // Note pages have their own renderer
   if (page.page_type === 'note') {
+    activateCurrentGridEdit = null;
     detachEditEscListener();
     if (isEditModeActive()) exitEditMode();
     renderNoteContent(page);
