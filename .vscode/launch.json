@@ -5,11 +5,13 @@
       "name": "ExoDeck: Go (run)",
       "type": "go",
       "request": "launch",
-      "mode": "auto",
+      "mode": "debug",
       "program": "${workspaceFolder}",
       "args": ["-cl", "${workspaceFolder}"],
       "cwd": "${workspaceFolder}",
-      "env": {}
+      "env": {
+        "FORCE_COLOR": "1"
+      }
     },
     {
       "name": "ExoDeck: Go (debug)",
@@ -19,7 +21,9 @@
       "program": "${workspaceFolder}",
       "args": ["-cl", "${workspaceFolder}"],
       "cwd": "${workspaceFolder}",
-      "env": {}
+      "env": {
+        "FORCE_COLOR": "1"
+      }
     }
   ]
 }

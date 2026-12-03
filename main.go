@@ -81,7 +81,7 @@ func main() {
 	if mcpMode {
 		defaultOut = os.Stderr
 	}
-	logFile := setupLoggerWithDefault(cfg, configLocation, defaultOut)
+	logFile := setupLoggerWithOptions(cfg, configLocation, defaultOut, !mcpMode && isColorEnabled(defaultOut))
 	if logFile != nil {
 		defer func() {
 			_ = logFile.Close()
@@ -91,7 +91,8 @@ func main() {
 	// Initialise storage
 	locs, order, err := storage.ParseWorkspaces(cfg.Workspaces, defaultDataDir, configLocation)
 	if err != nil {
-		log.Fatalf("parsing workspaces: %v", err)
+		slog.Error("parsing workspaces", "error", err)
+		os.Exit(1)
 	}
 
 	store := storage.New(DocsFS, configLocation)
@@ -102,7 +103,8 @@ func main() {
 		defer cancel()
 		mcpSrv := mcp.NewServer(store, configLocation, nil, Version)
 		if err := mcpSrv.ServeStdio(ctx, os.Stdin, os.Stdout); err != nil && !errors.Is(err, context.Canceled) {
-			log.Fatalf("mcp stdio server error: %v", err)
+			slog.Error("mcp stdio server error", "error", err)
+			os.Exit(1)
 		}
 		return
 	}
@@ -119,7 +121,7 @@ func main() {
 	addr := listenAddr(cfg.Port)
 
 	printBanner(Version)
-	log.Printf("ExoDeck listening on http://localhost:%d (bound to %s)", cfg.Port, addr)
+	slog.Info("ExoDeck listening", "url", fmt.Sprintf("http://localhost:%d", cfg.Port), "addr", addr)
 
 	httpSrv := &http.Server{Addr: addr, Handler: router}
 
@@ -137,17 +139,19 @@ func main() {
 	case err := <-serverErr:
 		errStr := err.Error()
 		if strings.Contains(errStr, "bind") || strings.Contains(errStr, "address already in use") || strings.Contains(errStr, "Only one usage of each socket address") {
-			log.Fatalf("Port %d is already in use. Another instance of ExoDeck may already be running, or another program is using this port: %v", cfg.Port, err)
+			slog.Error(fmt.Sprintf("Port %d is already in use. Another instance of ExoDeck may already be running, or another program is using this port", cfg.Port), "error", err)
+			os.Exit(1)
 		}
-		log.Fatalf("server error: %v", err)
+		slog.Error("server error", "error", err)
+		os.Exit(1)
 	case sig := <-stop:
-		log.Printf("Received signal %v, shutting down ExoDeck gracefully...", sig)
+		slog.Warn("Received signal, shutting down ExoDeck gracefully...", "signal", sig.String())
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if err := httpSrv.Shutdown(shutdownCtx); err != nil {
-			log.Printf("server shutdown error: %v", err)
+			slog.Error("server shutdown error", "error", err)
 		}
-		log.Println("ExoDeck stopped.")
+		slog.Info("ExoDeck stopped.")
 	}
 }
 
@@ -156,25 +160,7 @@ func listenAddr(port int) string {
 }
 
 func printBanner(version string) {
-		fmt.Printf(`
-    +++             ##*
-  +++++++         ######*
- ++++++++++     ##########
- ++++++++++*##############
-  +++++++++*############*
-    +++++*+  +  *######
-     #***  +++++  ###*
-     #***  +++++  ###*
-    +++++*+  +  *######
-  +++++++++*############*
- ++++++++++*##############
- ++++++++++     ##########
-  +++++++         #######
-    +++             ###
-
-  ExoDeck - Version %s
-  
-`, version)
+	printBannerTo(os.Stdout, version, isColorEnabled(os.Stdout))
 }
 
 func setupLogger(cfg models.ConfigModel, configDir string) *os.File {
@@ -182,6 +168,10 @@ func setupLogger(cfg models.ConfigModel, configDir string) *os.File {
 }
 
 func setupLoggerWithDefault(cfg models.ConfigModel, configDir string, defaultOut io.Writer) *os.File {
+	return setupLoggerWithOptions(cfg, configDir, defaultOut, isColorEnabled(defaultOut))
+}
+
+func setupLoggerWithOptions(cfg models.ConfigModel, configDir string, defaultOut io.Writer, enableColor bool) *os.File {
 	var level slog.Level
 	switch strings.ToLower(cfg.LogLevel) {
 	case "debug":
@@ -200,9 +190,15 @@ func setupLoggerWithDefault(cfg models.ConfigModel, configDir string, defaultOut
 		Level: level,
 	}
 
-	var handler slog.Handler
+	var consoleHandler slog.Handler
+	if enableColor {
+		consoleHandler = newColorConsoleHandler(defaultOut, level)
+	} else {
+		consoleHandler = slog.NewTextHandler(defaultOut, opts)
+	}
+
+	handler := consoleHandler
 	var logFile *os.File
-	writer := defaultOut
 
 	if cfg.LogFile != "" {
 		logPath := cfg.LogFile
@@ -217,11 +213,9 @@ func setupLoggerWithDefault(cfg models.ConfigModel, configDir string, defaultOut
 			log.Fatalf("error opening log file %s: %v", logPath, err)
 		}
 		logFile = f
-		writer = io.MultiWriter(defaultOut, f)
+		fileHandler := slog.NewTextHandler(f, opts)
+		handler = newMultiHandler(consoleHandler, fileHandler)
 	}
-
-	// Use TextHandler for console/mixed output, or JSONHandler if preferred. We'll use TextHandler for both.
-	handler = slog.NewTextHandler(writer, opts)
 
 	logger := slog.New(handler)
 	slog.SetDefault(logger)
