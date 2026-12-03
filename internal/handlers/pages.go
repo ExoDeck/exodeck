@@ -94,7 +94,8 @@ func (s *Server) bootstrap(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) searchItems(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query().Get("q")
-	results := s.Store.SearchItems(q)
+	includeArchived := r.URL.Query().Get("include_archived") == "true"
+	results := s.Store.SearchItems(q, includeArchived)
 	if results == nil {
 		results = []models.SearchResult{}
 	}
@@ -200,6 +201,9 @@ func (s *Server) createPage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) renamePage(slug, newSlug, location, locPath string, page models.Page) (int, string) {
+	oldMeta, metaStatus, _ := s.Store.GetPageMeta(slug, location)
+	wasArchived := metaStatus == 0 && oldMeta.Archived
+
 	if httpStatus, errMsg := s.Store.WritePage(newSlug, page, location); httpStatus != 0 {
 		return httpStatus, errMsg
 	}
@@ -214,6 +218,10 @@ func (s *Server) renamePage(slug, newSlug, location, locPath string, page models
 
 	s.Store.DeletePage(slug, location)                              //nolint:errcheck — old slug deletion is best-effort
 	_ = s.Store.UpdateLinksAfterPageRename(slug, newSlug, location) //nolint:errcheck — link updates are best-effort
+
+	if wasArchived {
+		_, _, _ = s.Store.SetPageArchived(newSlug, location, true) //nolint:errcheck — preserving archived state is best-effort
+	}
 
 	return 0, ""
 }
@@ -272,6 +280,25 @@ func (s *Server) deletePage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) setPageArchived(w http.ResponseWriter, r *http.Request) {
+	slug := chi.URLParam(r, "slug")
+	location := r.URL.Query().Get("location")
+
+	var body struct {
+		Archived bool `json:"archived"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+
+	meta, httpStatus, errMsg := s.Store.SetPageArchived(slug, location, body.Archived)
+	if httpStatus != 0 {
+		jsonError(w, httpStatus, errMsg)
+		return
+	}
+	jsonOK(w, meta)
 }
 
 // --------------------------------------------------------------------------
@@ -1061,6 +1088,9 @@ func (s *Server) movePageToLocation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	srcMeta, metaStatus, _ := s.Store.GetPageMeta(slug, location)
+	wasArchived := metaStatus == 0 && srcMeta.Archived
+
 	if httpStatus, errMsg := s.Store.WritePage(slug, page, body.TargetLocation); httpStatus != 0 {
 		jsonError(w, httpStatus, errMsg)
 		return
@@ -1070,6 +1100,10 @@ func (s *Server) movePageToLocation(w http.ResponseWriter, r *http.Request) {
 		s.Store.DeletePage(slug, body.TargetLocation) //nolint:errcheck
 		jsonError(w, httpStatus, errMsg)
 		return
+	}
+
+	if wasArchived {
+		_, _, _ = s.Store.SetPageArchived(slug, body.TargetLocation, true) //nolint:errcheck
 	}
 
 	w.WriteHeader(http.StatusNoContent)
@@ -1101,6 +1135,9 @@ func (s *Server) moveNoteToLocation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	srcMeta, metaStatus, _ := s.Store.GetPageMeta(slug, location)
+	wasArchived := metaStatus == 0 && srcMeta.Archived
+
 	newSlug, _, httpStatus, errMsg := s.Store.WriteNotePage("", content, body.TargetLocation)
 	if httpStatus != 0 {
 		jsonError(w, httpStatus, errMsg)
@@ -1118,6 +1155,10 @@ func (s *Server) moveNoteToLocation(w http.ResponseWriter, r *http.Request) {
 		_ = os.RemoveAll(newMediaDir)
 		jsonError(w, httpStatus, errMsg)
 		return
+	}
+
+	if wasArchived {
+		_, _, _ = s.Store.SetPageArchived(newSlug, body.TargetLocation, true) //nolint:errcheck
 	}
 
 	w.WriteHeader(http.StatusNoContent)
@@ -1201,6 +1242,9 @@ func (s *Server) moveWhiteboardToLocation(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	srcMeta, metaStatus, _ := s.Store.GetPageMeta(slug, location)
+	wasArchived := metaStatus == 0 && srcMeta.Archived
+
 	newSlug, _, httpStatus, errMsg := s.Store.WriteWhiteboardPage("", content, body.TargetLocation)
 	if httpStatus != 0 {
 		jsonError(w, httpStatus, errMsg)
@@ -1211,6 +1255,10 @@ func (s *Server) moveWhiteboardToLocation(w http.ResponseWriter, r *http.Request
 		s.Store.DeleteWhiteboardPage(newSlug, body.TargetLocation) //nolint:errcheck
 		jsonError(w, httpStatus, errMsg)
 		return
+	}
+
+	if wasArchived {
+		_, _, _ = s.Store.SetPageArchived(newSlug, body.TargetLocation, true) //nolint:errcheck
 	}
 
 	w.WriteHeader(http.StatusNoContent)
@@ -1242,6 +1290,9 @@ func (s *Server) moveBpmnToLocation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	srcMeta, metaStatus, _ := s.Store.GetPageMeta(slug, location)
+	wasArchived := metaStatus == 0 && srcMeta.Archived
+
 	newSlug, _, httpStatus, errMsg := s.Store.WriteBpmnPage("", content, body.TargetLocation)
 	if httpStatus != 0 {
 		jsonError(w, httpStatus, errMsg)
@@ -1252,6 +1303,10 @@ func (s *Server) moveBpmnToLocation(w http.ResponseWriter, r *http.Request) {
 		s.Store.DeleteBpmnPage(newSlug, body.TargetLocation) //nolint:errcheck
 		jsonError(w, httpStatus, errMsg)
 		return
+	}
+
+	if wasArchived {
+		_, _, _ = s.Store.SetPageArchived(newSlug, body.TargetLocation, true) //nolint:errcheck
 	}
 
 	w.WriteHeader(http.StatusNoContent)

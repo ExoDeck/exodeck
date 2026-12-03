@@ -41,6 +41,42 @@ func isSupportedFile(relPath string) bool {
 		strings.HasSuffix(relPath, extBPMN)
 }
 
+func isArchivedRelPath(relPath string) bool {
+	base := filepath.Base(relPath)
+	if !strings.HasPrefix(base, ".") || !isSupportedFile(base) {
+		return false
+	}
+	trimmed := strings.TrimPrefix(base, ".")
+	ext := filepath.Ext(trimmed)
+	return ext != "" && len(strings.TrimSuffix(trimmed, ext)) > 0
+}
+
+func isIgnoredDotFile(relPath string) bool {
+	base := filepath.Base(relPath)
+	return strings.HasPrefix(base, ".") && !isArchivedRelPath(relPath)
+}
+
+func toArchivedRelPath(relPath string) string {
+	dir := filepath.Dir(relPath)
+	base := filepath.Base(relPath)
+	if !strings.HasPrefix(base, ".") {
+		base = "." + base
+	}
+	if dir == "." {
+		return base
+	}
+	return filepath.Join(dir, base)
+}
+
+func toUnarchivedRelPath(relPath string) string {
+	dir := filepath.Dir(relPath)
+	base := strings.TrimPrefix(filepath.Base(relPath), ".")
+	if dir == "." {
+		return base
+	}
+	return filepath.Join(dir, base)
+}
+
 
 
 
@@ -216,7 +252,8 @@ func (s *Store) loadIndex() {
 		if idx.PageEntries != nil {
 			s.pageEntries = make(map[CacheKey]PageEntry, len(idx.PageEntries))
 			for k, v := range idx.PageEntries {
-				if !strings.HasPrefix(filepath.Base(v.RelPath), ".") && !strings.HasPrefix(k.Slug, ".") && isSupportedFile(v.RelPath) {
+				if !isIgnoredDotFile(v.RelPath) && !strings.HasPrefix(k.Slug, ".") && isSupportedFile(v.RelPath) {
+					v.Meta.Archived = isArchivedRelPath(v.RelPath)
 					s.pageEntries[k] = v
 				}
 			}
@@ -245,7 +282,7 @@ func (s *Store) saveIndex() {
 	}
 	defer func() { _ = f.Close() }()
 	idx := IndexData{
-		Version:      4,
+		Version:      5,
 		PageEntries:  s.pageEntries,
 		SearchIndex:  s.searchIndex,
 		TaskIndex:    s.taskIndex,
@@ -311,7 +348,7 @@ func (s *Store) shouldEvictEntryLocked(k CacheKey, entry PageEntry, currentFiles
 	if workspaceName != "" && k.Location != workspaceName && (!isHelpWorkspace(workspaceName) || !isHelpWorkspace(k.Location)) {
 		return false
 	}
-	if strings.HasPrefix(filepath.Base(entry.RelPath), ".") || strings.HasPrefix(k.Slug, ".") || !isSupportedFile(entry.RelPath) {
+	if isIgnoredDotFile(entry.RelPath) || strings.HasPrefix(k.Slug, ".") || !isSupportedFile(entry.RelPath) {
 		return true
 	}
 	fileKey := fileModKey(k.Location, entry.RelPath)
@@ -360,7 +397,7 @@ func (s *Store) evictDeletedFilesLocked(currentFiles map[string]bool, workspaceN
 
 func (s *Store) makeWalkFn(locName string, currentFiles map[string]bool) func(string, bool, error, func() (int64, error), func() (fs.File, error)) error {
 	return func(relPath string, isDir bool, err error, getModTime func() (int64, error), openFile func() (fs.File, error)) error {
-		if strings.HasPrefix(filepath.Base(relPath), ".") {
+		if isIgnoredDotFile(relPath) {
 			return nil
 		}
 		fileKey := fileModKey(locName, relPath)
@@ -425,7 +462,9 @@ func (s *Store) loadDiskWorkspaceLocked(path string, walkFn func(string, bool, e
 			if d.IsDir() {
 				return filepath.SkipDir
 			}
-			return nil
+			if !isArchivedRelPath(d.Name()) {
+				return nil
+			}
 		}
 		relPath, errRel := filepath.Rel(path, p)
 		if errRel != nil {
@@ -478,7 +517,8 @@ func (s *Store) processWorkspaceFileLocked(locName, relPath string, modTime int6
 	}
 
 	if pageName == "" {
-		noExt := strings.TrimSuffix(relPath, filepath.Ext(relPath))
+		cleanRel := toUnarchivedRelPath(relPath)
+		noExt := strings.TrimSuffix(cleanRel, filepath.Ext(cleanRel))
 		pageName = filepath.ToSlash(noExt)
 		pageName = strings.ReplaceAll(pageName, "/", " / ")
 	}
@@ -494,10 +534,12 @@ func (s *Store) processWorkspaceFileLocked(locName, relPath string, modTime int6
 		counter++
 	}
 
+	archived := isArchivedRelPath(relPath)
 	meta := models.PageMeta{
 		Slug:       slug,
 		PageName:   pageName,
 		Hidden:     isHidden,
+		Archived:   archived,
 		CustomSort: customSort,
 		PageType:   pageType,
 		Location:   locName,
@@ -565,15 +607,26 @@ func (s *Store) extractPageDataLocked(relPath string, f fs.File) (pageName, page
 // rebuildSearchIndexLocked rebuilds the flat search index. Caller must hold s.mu write lock.
 
 // SearchItems returns up to 50 results matching the query (case-insensitive).
-func (s *Store) SearchItems(query string) []models.SearchResult {
+// By default archived pages are excluded unless includeArchived is true.
+func (s *Store) SearchItems(query string, includeArchived ...bool) []models.SearchResult {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
+	allowArchived := len(includeArchived) > 0 && includeArchived[0]
 	lower := strings.ToLower(query)
 	var results []models.SearchResult
 	for _, r := range s.searchIndex {
 		if strings.Contains(strings.ToLower(r.Title), lower) ||
 			strings.Contains(strings.ToLower(r.PageName), lower) {
+			loc := ""
+			if r.Location != nil {
+				loc = *r.Location
+			}
+			entry, ok := s.pageEntries[CacheKey{loc, r.Slug}]
+			if !ok || entry.Meta.Hidden || (entry.Meta.Archived && !allowArchived) {
+				continue
+			}
+			r.Archived = entry.Meta.Archived
 			results = append(results, r)
 			if len(results) >= 50 {
 				break
@@ -596,7 +649,7 @@ func (s *Store) ListPages(location string) ([]models.PageMeta, int, string) {
 	var pages []models.PageMeta
 	for k, entry := range s.pageEntries {
 		if k.Location == name {
-			if strings.HasPrefix(filepath.Base(entry.RelPath), ".") || strings.HasPrefix(entry.Meta.Slug, ".") {
+			if isIgnoredDotFile(entry.RelPath) || strings.HasPrefix(entry.Meta.Slug, ".") {
 				continue
 			}
 			pages = append(pages, entry.Meta)
@@ -607,6 +660,79 @@ func (s *Store) ListPages(location string) ([]models.PageMeta, int, string) {
 		return strings.ToLower(pages[i].PageName) < strings.ToLower(pages[j].PageName)
 	})
 	return pages, 0, ""
+}
+
+// GetPageMeta returns cached metadata for a page slug in a location.
+func (s *Store) GetPageMeta(slug, location string) (models.PageMeta, int, string) {
+	name, _, status, errMsg := s.ResolveWorkspace(location)
+	if status != 0 {
+		return models.PageMeta{}, status, errMsg
+	}
+
+	s.mu.RLock()
+	entry, ok := s.pageEntries[CacheKey{name, slug}]
+	s.mu.RUnlock()
+	if !ok {
+		return models.PageMeta{}, 404, fmt.Sprintf("page '%s' not found", slug)
+	}
+	return entry.Meta, 0, ""
+}
+
+// SetPageArchived archives or unarchives a page by adding/removing a leading dot on its filename
+// while preserving its slug.
+func (s *Store) SetPageArchived(slug, location string, archived bool) (models.PageMeta, int, string) {
+	name, path, status, errMsg := s.ResolveWorkspace(location)
+	if status != 0 {
+		return models.PageMeta{}, status, errMsg
+	}
+	if isHelpWorkspace(name) {
+		return models.PageMeta{}, 403, errDocsReadOnly
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	key := CacheKey{name, slug}
+	entry, ok := s.pageEntries[key]
+	if !ok {
+		return models.PageMeta{}, 404, fmt.Sprintf("page '%s' not found", slug)
+	}
+
+	var newRelPath string
+	if archived {
+		newRelPath = toArchivedRelPath(entry.RelPath)
+	} else {
+		newRelPath = toUnarchivedRelPath(entry.RelPath)
+	}
+
+	if newRelPath == entry.RelPath {
+		entry.Meta.Archived = archived
+		s.pageEntries[key] = entry
+		return entry.Meta, 0, ""
+	}
+
+	oldFullPath := filepath.Join(path, entry.RelPath)
+	newFullPath := filepath.Join(path, newRelPath)
+	if _, err := os.Stat(newFullPath); err == nil && !isSameFile(oldFullPath, newFullPath) {
+		return models.PageMeta{}, 409, fmt.Sprintf("target file '%s' already exists", filepath.ToSlash(newRelPath))
+	}
+
+	if err := os.Rename(oldFullPath, newFullPath); err != nil {
+		return models.PageMeta{}, 500, fmt.Sprintf("renaming page file: %v", err)
+	}
+
+	delete(s.fileModTimes, fileModKey(name, entry.RelPath))
+	if info, err := os.Stat(newFullPath); err == nil {
+		s.fileModTimes[fileModKey(name, newRelPath)] = info.ModTime().UnixNano()
+	}
+
+	entry.RelPath = newRelPath
+	entry.Meta.Archived = archived
+	entry.Meta.FileName = filepath.ToSlash(newRelPath)
+	s.pageEntries[key] = entry
+	s.saveIndex()
+
+	return entry.Meta, 0, ""
 }
 
 // ReadPage returns a deep copy of the cached page.
@@ -700,6 +826,7 @@ func (s *Store) WritePage(slug string, page models.Page, location string) (int, 
 			Slug:       slug,
 			PageName:   page.PageName,
 			Hidden:     page.Hidden,
+			Archived:   isArchivedRelPath(relPath),
 			CustomSort: page.CustomSort,
 			PageType:   "grid",
 			Location:   name,
@@ -896,6 +1023,11 @@ func (s *Store) WriteNotePage(oldSlug, content, location string) (string, string
 		fileNameBase += strings.TrimPrefix(newSlug, baseSlug)
 	}
 	newRelPath := fileNameBase + ".md"
+	if oldSlug != "" {
+		if oldEntry, ok := s.pageEntries[CacheKey{name, oldSlug}]; ok && oldEntry.Meta.Archived {
+			newRelPath = toArchivedRelPath(newRelPath)
+		}
+	}
 	fullPath := filepath.Join(path, newRelPath)
 
 	// Directory creation
@@ -925,6 +1057,7 @@ func (s *Store) WriteNotePage(oldSlug, content, location string) (string, string
 		Meta: models.PageMeta{
 			Slug:       newSlug,
 			PageName:   pageName,
+			Archived:   isArchivedRelPath(newRelPath),
 			PageType:   "note",
 			Location:   name,
 			FileName:   filepath.ToSlash(newRelPath),
@@ -965,17 +1098,23 @@ func (s *Store) DeleteNotePage(slug, location string) (int, string) {
 		return 500, fmt.Sprintf("deleting note: %v", err)
 	}
 
-	mediaDir := strings.TrimSuffix(fullPath, ".md")
-	if entries, err := os.ReadDir(mediaDir); err == nil {
-		for _, e := range entries {
-			if !e.IsDir() {
-				if strings.Contains(content, e.Name()) {
-					_ = os.Remove(filepath.Join(mediaDir, e.Name()))
+	mediaDirs := []string{strings.TrimSuffix(fullPath, ".md")}
+	if entry.Meta.Archived {
+		unarchivedFullPath := filepath.Join(path, toUnarchivedRelPath(entry.RelPath))
+		mediaDirs = append(mediaDirs, strings.TrimSuffix(unarchivedFullPath, ".md"))
+	}
+	for _, mediaDir := range mediaDirs {
+		if entries, err := os.ReadDir(mediaDir); err == nil {
+			for _, e := range entries {
+				if !e.IsDir() {
+					if strings.Contains(content, e.Name()) {
+						_ = os.Remove(filepath.Join(mediaDir, e.Name()))
+					}
 				}
 			}
+			// os.Remove on a directory only succeeds if it is empty.
+			_ = os.Remove(mediaDir)
 		}
-		// os.Remove on a directory only succeeds if it is empty.
-		_ = os.Remove(mediaDir)
 	}
 
 	s.mu.Lock()
@@ -1180,6 +1319,11 @@ func (s *Store) WriteWhiteboardPage(oldSlug, content, location string) (string, 
 		fileNameBase += strings.TrimPrefix(newSlug, baseSlug)
 	}
 	newRelPath := fileNameBase + extExcalidraw
+	if oldSlug != "" {
+		if oldEntry, ok := s.pageEntries[CacheKey{name, oldSlug}]; ok && oldEntry.Meta.Archived {
+			newRelPath = toArchivedRelPath(newRelPath)
+		}
+	}
 	fullPath := filepath.Join(path, newRelPath)
 
 	if err := os.MkdirAll(filepath.Dir(fullPath), 0o755); err != nil {
@@ -1218,6 +1362,7 @@ func (s *Store) WriteWhiteboardPage(oldSlug, content, location string) (string, 
 		Meta: models.PageMeta{
 			Slug:       newSlug,
 			PageName:   wrapper.PageName,
+			Archived:   isArchivedRelPath(newRelPath),
 			PageType:   "whiteboard",
 			Location:   name,
 			FileName:   filepath.ToSlash(newRelPath),
@@ -1227,6 +1372,7 @@ func (s *Store) WriteWhiteboardPage(oldSlug, content, location string) (string, 
 		RelPath: newRelPath,
 	}
 
+	s.saveIndex()
 	return newSlug, wrapper.PageName, 0, ""
 }
 
@@ -1343,6 +1489,11 @@ func (s *Store) WriteBpmnPage(oldSlug, content, location string) (string, string
 		fileNameBase += strings.TrimPrefix(newSlug, baseSlug)
 	}
 	newRelPath := fileNameBase + extBPMN
+	if oldSlug != "" {
+		if oldEntry, ok := s.pageEntries[CacheKey{name, oldSlug}]; ok && oldEntry.Meta.Archived {
+			newRelPath = toArchivedRelPath(newRelPath)
+		}
+	}
 	fullPath := filepath.Join(path, newRelPath)
 
 	if err := os.MkdirAll(filepath.Dir(fullPath), 0o755); err != nil {
@@ -1371,6 +1522,7 @@ func (s *Store) WriteBpmnPage(oldSlug, content, location string) (string, string
 		Meta: models.PageMeta{
 			Slug:       newSlug,
 			PageName:   wrapper.PageName,
+			Archived:   isArchivedRelPath(newRelPath),
 			PageType:   "bpmn",
 			Location:   name,
 			FileName:   filepath.ToSlash(newRelPath),
@@ -1950,7 +2102,7 @@ func (s *Store) GetDueTasks() []models.DueTask {
 			continue
 		}
 		entry, ok := s.pageEntries[CacheKey{item.Location, item.Slug}]
-		if !ok || entry.Meta.Hidden {
+		if !ok || entry.Meta.Hidden || entry.Meta.Archived {
 			continue
 		}
 
@@ -2059,7 +2211,7 @@ func (s *Store) GetAllTasks() []models.Task {
 			continue
 		}
 		entry, ok := s.pageEntries[CacheKey{item.Location, item.Slug}]
-		if !ok || entry.Meta.Hidden {
+		if !ok || entry.Meta.Hidden || entry.Meta.Archived {
 			continue
 		}
 

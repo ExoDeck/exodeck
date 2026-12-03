@@ -20,6 +20,7 @@ const STORAGE_PINNED_KEY = 'sidebar-pinned';
 const STORAGE_WIDTH_KEY = 'sidebar-width';
 const STORAGE_FOLDER_VIEW_KEY = 'sidebar-folder-view-locations';
 const STORAGE_FLOATING_WIDTH_KEY = 'floating-nav-width';
+const STORAGE_SHOW_ARCHIVED_KEY = 'navigator-show-archived';
 
 const folderViewLocations = new Set(JSON.parse(localStorage.getItem(STORAGE_FOLDER_VIEW_KEY) || '[]'));
 window._iconVersions = {};
@@ -28,6 +29,11 @@ let isSidebarPinned = localStorage.getItem(STORAGE_PINNED_KEY) === 'true';
 let isFloatingNavOpen = false;
 let floatingNavLocation = null;
 let docsVisible = false;
+let showArchivedPages = localStorage.getItem(STORAGE_SHOW_ARCHIVED_KEY) === 'true';
+
+export function isShowArchivedPages() {
+  return showArchivedPages;
+}
 
 document.addEventListener('exodeck:workspace-icon-changed', (e) => {
     window._iconVersions[e.detail.location] = Date.now();
@@ -91,6 +97,8 @@ function insertPageIntoTree(root, page) {
   const segments = rawName.split('/').map(s => s.trim()).filter(Boolean);
   if (segments.length === 0) return;
 
+  const taskStatus = page.archived ? '' : (page.task_status || '');
+
   let current = root;
   for (let i = 0; i < segments.length - 1; i++) {
     const seg = segments[i];
@@ -99,7 +107,15 @@ function insertPageIntoTree(root, page) {
       // Promote an existing same-named page node into a group, preserving its slug
       const existingPage = current.children.find(n => n.type === 'page' && n.name === seg);
       if (existingPage) {
-        child = { type: 'group', name: seg, slug: existingPage.slug, page_type: existingPage.page_type, children: [], task_status: existingPage.task_status || '' };
+        child = {
+          type: 'group',
+          name: seg,
+          slug: existingPage.slug,
+          page_type: existingPage.page_type,
+          archived: Boolean(existingPage.archived),
+          children: [],
+          task_status: existingPage.task_status || '',
+        };
         current.children.splice(current.children.indexOf(existingPage), 1);
       } else {
         child = { type: 'group', name: seg, children: [], task_status: '' };
@@ -115,9 +131,17 @@ function insertPageIntoTree(root, page) {
     // Attach the slug to the group so its header becomes clickable
     existingGroup.slug = page.slug;
     existingGroup.page_type = page.page_type;
-    if (page.task_status) existingGroup.task_status = page.task_status;
+    existingGroup.archived = Boolean(page.archived);
+    if (taskStatus) existingGroup.task_status = taskStatus;
   } else {
-    current.children.push({ type: 'page', name: leafName, slug: page.slug, page_type: page.page_type, task_status: page.task_status || '' });
+    current.children.push({
+      type: 'page',
+      name: leafName,
+      slug: page.slug,
+      page_type: page.page_type,
+      archived: Boolean(page.archived),
+      task_status: taskStatus,
+    });
   }
 }
 
@@ -289,6 +313,8 @@ function applySyncStatusToDOM(loc, statusData) {
 const SVG_INFO = `<span class="material-symbols-outlined" style="font-size: 16px;" aria-hidden="true">info</span>`;
 const SVG_LINK = `<span class="material-symbols-outlined" style="font-size: 16px;" aria-hidden="true">open_in_new</span>`;
 const SVG_TRASH = `<span class="material-symbols-outlined" style="font-size: 16px;" aria-hidden="true">delete</span>`;
+const SVG_ARCHIVE = `<span class="material-symbols-outlined" style="font-size: 16px;" aria-hidden="true">archive</span>`;
+const SVG_UNARCHIVE = `<span class="material-symbols-outlined" style="font-size: 16px;" aria-hidden="true">unarchive</span>`;
 const SVG_MOVE = `<span class="material-symbols-outlined" style="font-size: 16px;" aria-hidden="true">open_with</span>`;
 const SVG_PRINT = `<span class="material-symbols-outlined" style="font-size: 16px;" aria-hidden="true">print</span>`;
 const SVG_GRID = `<span class="material-symbols-outlined" style="font-size: 16px;" aria-hidden="true">grid_view</span>`;
@@ -427,6 +453,9 @@ async function buildInfoModalContent(pageMeta, location, slug) {
 
   addInfoRow(table, 'Page Name', pageMeta.page_name);
   addInfoRow(table, 'Filename', pageMeta.file_name, true);
+  if (pageMeta.archived) {
+    addInfoRow(table, 'Status', 'Archived');
+  }
   addInfoRow(table, 'Creation Date', formatDate(pageMeta.created_at));
   addInfoRow(table, 'Last Modified', formatDate(pageMeta.modified_at));
   
@@ -781,16 +810,41 @@ export function createPageActionMenu(slug, name, pageType, location, inHeader = 
     menuPanel.appendChild(printItem);
   }
 
+  const archiveItem = document.createElement('button');
+  archiveItem.type = 'button';
+  archiveItem.className = 'add-page-menu__item';
+  const syncArchiveItem = () => {
+    const pageMeta = state.pages.find(p => p.slug === slug && (location ? p.location === location : true));
+    const isArchived = Boolean(pageMeta?.archived);
+    archiveItem.dataset.archived = String(isArchived);
+    archiveItem.innerHTML = isArchived
+      ? `${SVG_UNARCHIVE} <span>Unarchive</span>`
+      : `${SVG_ARCHIVE} <span>Archive</span>`;
+  };
+  syncArchiveItem();
+  archiveItem.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const nextArchived = archiveItem.dataset.archived !== 'true';
+    closeMenu();
+    toggleArchivePage(slug, location, nextArchived).catch(console.error);
+  });
+
   const deleteSep = document.createElement('hr');
   deleteSep.className = 'add-page-menu__separator';
   deleteSep.setAttribute('aria-hidden', 'true');
   menuPanel.appendChild(deleteSep);
+  menuPanel.appendChild(archiveItem);
   menuPanel.appendChild(deleteItem);
 
   menuWrapper.appendChild(menuTrigger);
   menuWrapper.appendChild(menuPanel);
 
-  wirePageActionMenu(menuTrigger, menuPanel, closeMenu, renderExtraItems, headerOptions);
+  const onBeforeOpen = () => {
+    syncArchiveItem();
+    renderExtraItems();
+  };
+  wirePageActionMenu(menuTrigger, menuPanel, closeMenu, onBeforeOpen, headerOptions);
 
   return menuWrapper;
 }
@@ -1015,7 +1069,7 @@ function getOrderedLocations(byLocation) {
 
 function hasNonDocsWorkspacesWithPages() {
   const otherLocations = (state.locations ?? []).filter(l => !isHelpWorkspace(l));
-  return otherLocations.length > 0 && state.pages.some(p => otherLocations.includes(p.location) && !p.hidden);
+  return otherLocations.length > 0 && state.pages.some(p => otherLocations.includes(p.location) && !p.hidden && !p.archived);
 }
 
 export function getWorkspaceList() {
@@ -1035,7 +1089,7 @@ function renderWorkspaceSelectionArea(wsArea, orderedLocations, activeLocation, 
   if (!wsArea) return;
   wsArea.innerHTML = '';
   orderedLocations.forEach((loc, i) => {
-    const pagesInLoc = byLocation.get(loc) || [];
+    const pagesInLoc = (byLocation.get(loc) || []).filter(p => !p.archived);
     const firstSlug = pagesInLoc.length > 0 ? pagesInLoc[0].slug : '';
     const a = document.createElement('a');
     a.className = 'sidebar__workspace-item';
@@ -1164,28 +1218,79 @@ export function renderFloatingNavWorkspaces() {
 function renderFloatingNavContent() {
   const floatNav = document.getElementById('floatingNavPageList');
   if (floatNav) renderSinglePageList(floatNav, true);
+  updateArchivedToggleBtnUI();
   updateFolderViewBtnUI();
   renderFloatingNavWorkspaces();
   updateActiveClass();
 }
 
+function mapPagesForFolderView(pages, isFolderView) {
+  if (!isFolderView) return pages;
+  return pages.map(p => {
+    let ext = '.grid';
+    if (p.page_type === 'note') ext = '.md';
+    if (p.page_type === 'whiteboard') ext = '.excalidraw';
+    if (p.page_type === 'bpmn') ext = '.bpmn';
+    const fallbackName = p.slug + ext;
+    return { ...p, page_name: p.file_name || fallbackName };
+  });
+}
+
+function renderArchivedCategory(archivedPages, container, isFolderView, activeLocation, isFloating) {
+  if (!showArchivedPages || archivedPages.length === 0) return;
+
+  const details = document.createElement('details');
+  details.className = 'sidebar__group sidebar__group--archived';
+  details.open = true;
+
+  const summary = document.createElement('summary');
+  summary.className = 'sidebar__group-summary';
+  summary.title = 'Archived';
+
+  const chevron = document.createElement('span');
+  chevron.className = 'sidebar__group-chevron material-symbols-outlined';
+  chevron.style.fontSize = '16px';
+  chevron.textContent = 'keyboard_arrow_down';
+
+  const icon = document.createElement('span');
+  icon.className = 'sidebar__page-type-icon';
+  icon.setAttribute('aria-hidden', 'true');
+  icon.innerHTML = SVG_ARCHIVE;
+
+  const label = document.createElement('span');
+  label.className = 'sidebar__label';
+  label.textContent = 'Archived';
+
+  summary.appendChild(chevron);
+  summary.appendChild(icon);
+  summary.appendChild(label);
+
+  summary.addEventListener('mouseenter', () => {
+    if (isFloatingNavOpen && isFloating) {
+      setFloatingNavFocusedItem(summary);
+    }
+  });
+
+  details.appendChild(summary);
+  details.addEventListener('toggle', () => {
+    chevron.textContent = details.open ? 'keyboard_arrow_down' : 'keyboard_arrow_right';
+  });
+
+  const mappedArchived = mapPagesForFolderView(archivedPages, isFolderView);
+  renderNodes(buildTree(mappedArchived), details, 1, activeLocation, isFloating);
+  container.appendChild(details);
+}
+
 function renderLocationTree(nav, pages, isFolderView, activeLocation, isFloating = false) {
-  let pagesToTree = pages;
-  if (isFolderView) {
-    pagesToTree = pages.map(p => {
-      let ext = '.grid';
-      if (p.page_type === 'note') ext = '.md';
-      if (p.page_type === 'whiteboard') ext = '.excalidraw';
-      if (p.page_type === 'bpmn') ext = '.bpmn';
-      const fallbackName = p.slug + ext;
-      return { ...p, page_name: p.file_name || fallbackName };
-    });
-  }
+  const activePages = pages.filter(p => !p.archived);
+  const archivedPages = pages.filter(p => p.archived);
+  const pagesToTree = mapPagesForFolderView(activePages, isFolderView);
 
   const inner = document.createElement('div');
   inner.className = 'sidebar__location-list';
   if (isFolderView) inner.classList.add('sidebar__location-list--folder-view');
   renderNodes(buildTree(pagesToTree), inner, 0, activeLocation, isFloating);
+  renderArchivedCategory(archivedPages, inner, isFolderView, activeLocation, isFloating);
   nav.appendChild(inner);
 }
 
@@ -1263,7 +1368,10 @@ function renderBackendMode(nav, visiblePages, allLocations, isFloating = false) 
 
 function renderFallbackMode(nav, visiblePages, isFloating = false) {
   const defaultLocation = visiblePages[0]?.location ?? null;
-  renderNodes(buildTree(visiblePages), nav, 0, defaultLocation, isFloating);
+  const activePages = visiblePages.filter(p => !p.archived);
+  const archivedPages = visiblePages.filter(p => p.archived);
+  renderNodes(buildTree(activePages), nav, 0, defaultLocation, isFloating);
+  renderArchivedCategory(archivedPages, nav, false, defaultLocation, isFloating);
 }
 
 function renderSinglePageList(nav, isFloating = false) {
@@ -1305,6 +1413,7 @@ export function renderPageList(targetNav = null, isFloating = false) {
     if (floatNav) renderSinglePageList(floatNav, true);
   }
 
+  updateArchivedToggleBtnUI();
   updateFolderViewBtnUI();
   renderFloatingNavWorkspaces();
   updateActiveClass();
@@ -1525,7 +1634,7 @@ export function createNote(targetLocation = null) {
         void loadPage(state.currentPage.slug, state.currentPage.location ?? null);
         return;
       }
-      const visiblePages = state.pages.filter(p => !p.hidden && (docsVisible || !isHelpWorkspace(p.location)));
+      const visiblePages = state.pages.filter(p => !p.hidden && !p.archived && (docsVisible || !isHelpWorkspace(p.location)));
       const locPages = effectiveLocation
         ? visiblePages.filter(p => (p.location ?? '') === effectiveLocation)
         : visiblePages;
@@ -1634,7 +1743,7 @@ export function createGridPage(targetLocation = null) {
       await loadPage(state.currentPage.slug, state.currentPage.location ?? null);
       return;
     }
-    const visiblePages = (state.pages ?? []).filter(p => !p.hidden && (docsVisible || !isHelpWorkspace(p.location)));
+    const visiblePages = (state.pages ?? []).filter(p => !p.hidden && !p.archived && (docsVisible || !isHelpWorkspace(p.location)));
     const locPages = effectiveLocation
       ? visiblePages.filter(p => (p.location ?? '') === effectiveLocation)
       : visiblePages;
@@ -1744,6 +1853,46 @@ export function showAddPageModal(targetLocation = null) {
  * @param {string|undefined} pageType
  * @param {string|null} location
  */
+async function resetActivePageToWorkspaceFirst(slug, location) {
+  const resolvedLocation = location ?? state.currentLocation ?? null;
+  if (state.currentSlug !== slug || (state.currentLocation ?? null) !== resolvedLocation) {
+    return;
+  }
+  cleanupActiveNoteEditor();
+  if (isEditModeActive()) exitEditMode();
+  state.activeGridNote = null;
+  setHeaderBreadcrumbs(null);
+  state.currentSlug = null;
+  state.currentPage = null;
+  const firstPage = (state.pages ?? []).find(
+    p => !p.hidden && !p.archived && (resolvedLocation ? p.location === resolvedLocation : true)
+  );
+  if (firstPage) {
+    await loadPage(firstPage.slug, firstPage.location ?? null);
+  } else {
+    document.getElementById('pageGrid').innerHTML = '';
+    document.getElementById('pageTitle').textContent = '';
+    document.getElementById('contentActions').innerHTML = '';
+    updateSidebarVisibility(null);
+  }
+}
+
+async function toggleArchivePage(slug, location, nextArchived) {
+  try {
+    await apiFetch(withLocation(`/pages/${encodeURIComponent(slug)}/archive`, location), {
+      method: 'PUT',
+      body: JSON.stringify({ archived: nextArchived }),
+    });
+    await refreshPages();
+    renderPageList();
+    if (nextArchived) {
+      await resetActivePageToWorkspaceFirst(slug, location);
+    }
+  } catch (err) {
+    console.error('[ExoDeck] Failed to archive/unarchive page:', err);
+  }
+}
+
 async function deletePage(slug, name, pageType, location) {
 
   const confirmed = await openModal({
@@ -1769,26 +1918,7 @@ async function deletePage(slug, name, pageType, location) {
     await refreshPages();
     renderPageList();
     // If the deleted page was the active one, open the first page of the workspace
-    const resolvedLocation = location ?? state.currentLocation ?? null;
-    if (state.currentSlug === slug && (state.currentLocation ?? null) === resolvedLocation) {
-      cleanupActiveNoteEditor();
-      if (isEditModeActive()) exitEditMode();
-      state.activeGridNote = null;
-      setHeaderBreadcrumbs(null);
-      state.currentSlug = null;
-      state.currentPage = null;
-      const firstPage = (state.pages ?? []).find(
-        p => !p.hidden && (resolvedLocation ? p.location === resolvedLocation : true)
-      );
-      if (firstPage) {
-        await loadPage(firstPage.slug, firstPage.location ?? null);
-      } else {
-        document.getElementById('pageGrid').innerHTML = '';
-        document.getElementById('pageTitle').textContent = '';
-        document.getElementById('contentActions').innerHTML = '';
-        updateSidebarVisibility(null);
-      }
-    }
+    await resetActivePageToWorkspaceFirst(slug, location);
   } catch (err) {
     console.error('[ExoDeck] Failed to delete page:', err);
   }
@@ -2393,6 +2523,16 @@ export function updateSidebarViewUI() {
   updatePinButtonUI();
 }
 
+export function updateArchivedToggleBtnUI() {
+  const archivedBtn = document.getElementById('floatingNavArchivedBtn');
+  if (!archivedBtn) return;
+  const title = showArchivedPages ? 'Hide archived pages' : 'Show archived pages';
+  archivedBtn.title = title;
+  archivedBtn.setAttribute('aria-label', title);
+  archivedBtn.setAttribute('aria-pressed', String(showArchivedPages));
+  archivedBtn.classList.toggle('nav-header__btn--active', showArchivedPages);
+}
+
 export function updateFolderViewBtnUI() {
   const folderBtn = document.getElementById('floatingNavFolderBtn');
   if (!folderBtn) return;
@@ -2412,6 +2552,7 @@ export function updateFloatingNavViewUI() {
   const floatingPageList = document.getElementById('floatingNavPageList');
 
   if (floatingNavTitle) floatingNavTitle.textContent = 'Navigator';
+  updateArchivedToggleBtnUI();
   updateFolderViewBtnUI();
   renderFloatingNavWorkspaces();
   if (floatingPageList) {
@@ -2488,6 +2629,16 @@ export function initSidebar() {
     const container = document.getElementById('sidebarOutlineList');
     handleExpandCollapse(container);
   });
+  document.getElementById('floatingNavArchivedBtn')?.addEventListener('click', () => {
+    showArchivedPages = !showArchivedPages;
+    localStorage.setItem(STORAGE_SHOW_ARCHIVED_KEY, String(showArchivedPages));
+    updateArchivedToggleBtnUI();
+    const floatNav = document.getElementById('floatingNavPageList');
+    if (floatNav) {
+      renderSinglePageList(floatNav, true);
+      updateActiveClass();
+    }
+  });
   document.getElementById('floatingNavFolderBtn')?.addEventListener('click', () => {
     const loc = (isFloatingNavOpen && floatingNavLocation) ? floatingNavLocation : (state.currentLocation ?? state.locations?.[0] ?? null);
     if (folderViewLocations.has(loc)) {
@@ -2503,10 +2654,6 @@ export function initSidebar() {
   document.getElementById('floatingNavExpandCollapseBtn')?.addEventListener('click', () => {
     const container = document.getElementById('floatingNavPageList');
     handleExpandCollapse(container);
-  });
-  document.getElementById('floatingNavWorkspaceBtn')?.addEventListener('click', () => {
-    closeFloatingNavigator();
-    void import('./workspace-nav.js').then(m => m.openWorkspaceNav()).catch(console.error);
   });
 
   // Workspace button click and keyboard activation (opens Workspace Selector)
@@ -2746,12 +2893,12 @@ export function initSidebar() {
           closeHamburgerMenu();
           if (docsVisible) {
             const allLocations = getWorkspaceList();
-            const availableWorkspaces = allLocations.filter(w => !isHelpWorkspace(w) && state.pages.some(p => p.location === w && !p.hidden));
+            const availableWorkspaces = allLocations.filter(w => !isHelpWorkspace(w) && state.pages.some(p => p.location === w && !p.hidden && !p.archived));
             if (availableWorkspaces.length > 0) {
               docsVisible = false;
               renderPageList();
               const target = availableWorkspaces[0];
-              const firstPage = state.pages.find(p => p.location === target && !p.hidden);
+              const firstPage = state.pages.find(p => p.location === target && !p.hidden && !p.archived);
               if (firstPage) void loadPage(firstPage.slug, target);
             }
           } else {
@@ -2833,7 +2980,7 @@ export function initSidebar() {
 
   const hasRouteInUrl = window.location.pathname.split('/').some(Boolean);
   if (!hasRouteInUrl) {
-    const first = state.pages.find(p => !p.hidden && (docsVisible || !isHelpWorkspace(p.location)));
+    const first = state.pages.find(p => !p.hidden && !p.archived && (docsVisible || !isHelpWorkspace(p.location)));
     if (first) void loadPage(first.slug, first.location ?? null);
   }
 

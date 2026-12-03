@@ -245,7 +245,7 @@ async function handleResultClick(li) {
   renderPageList();
   
   // Try to load the first page of the workspace
-  const visiblePages = state.pages.filter(p => !p.hidden);
+  const visiblePages = state.pages.filter(p => !p.hidden && !p.archived);
   const pagesInLoc = visiblePages.filter(p => p.location === location);
   if (pagesInLoc && pagesInLoc.length > 0) {
     await loadPage(pagesInLoc[0].slug, location);

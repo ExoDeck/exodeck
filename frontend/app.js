@@ -201,7 +201,7 @@ export async function refreshPages() {
   const helpKey = data.pages?.['ExoDeck'] ? 'ExoDeck' : (Object.keys(data.pages ?? {}).find(isHelpWorkspace) ?? 'ExoDeck');
   state.pages = [...data.locations, helpKey].flatMap(name =>
     (data.pages[name] ?? [])
-      .filter(p => !p.slug?.startsWith('.') && !p.page_name?.startsWith('.') && !p.file_name?.startsWith('.'))
+      .filter(p => !p.slug?.startsWith('.') && !p.page_name?.startsWith('.') && (p.archived || !p.file_name?.startsWith('.')))
       .map(p => ({ ...p, location: p.location ?? name }))
   );
 }
@@ -260,7 +260,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     } else if (segments.length === 1) {
       const [slugOrLoc] = segments;
       if (state.locations.includes(slugOrLoc)) {
-        const first = state.pages.find(p => p.location === slugOrLoc && !p.hidden);
+        const first = state.pages.find(p => p.location === slugOrLoc && !p.hidden && !p.archived);
         if (first) {
           loadPage(first.slug, first.location, 'replace').catch(console.error);
         }
