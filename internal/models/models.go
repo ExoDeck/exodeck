@@ -67,14 +67,15 @@ type Page struct {
 
 // PageMeta is the lightweight summary returned by GET /api/v1/pages.
 type PageMeta struct {
-	Slug       string `json:"slug"`
-	PageName   string `json:"page_name"`
-	Hidden     bool   `json:"hidden"`
-	CustomSort bool   `json:"custom_sort"`
-	PageType   string `json:"page_type"` // "grid", "note", "whiteboard", or "bpmn"
-	Location   string `json:"location"`
-	TaskStatus string `json:"task_status"` // "", "overdue", or "due_soon"
-	FileName   string `json:"file_name"`
+	Slug       string  `json:"slug"`
+	PageName   string  `json:"page_name"`
+	Hidden     bool    `json:"hidden"`
+	Archived   bool    `json:"archived"`
+	CustomSort bool    `json:"custom_sort"`
+	PageType   string  `json:"page_type"` // "grid", "note", "whiteboard", or "bpmn"
+	Location   string  `json:"location"`
+	TaskStatus string  `json:"task_status"` // "", "overdue", or "due_soon"
+	FileName   string  `json:"file_name"`
 	CreatedAt  *string `json:"created_at,omitempty"`
 	ModifiedAt *string `json:"modified_at,omitempty"`
 }
@@ -100,6 +101,7 @@ type SearchResult struct {
 	Title      string  `json:"title"`
 	URL        *string `json:"url,omitempty"`
 	ItemType   string  `json:"item_type"`
+	Archived   bool    `json:"archived,omitempty"`
 }
 
 // DueTask represents a single task item or sticky note that is due or overdue across workspaces.

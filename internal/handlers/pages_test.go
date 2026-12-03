@@ -508,3 +508,152 @@ func TestPageErrorBranches(t *testing.T) {
 		t.Errorf("expected renamed media dir to exist at %s", newMediaDir)
 	}
 }
+
+// --------------------------------------------------------------------------
+// Archive / Unarchive
+// --------------------------------------------------------------------------
+
+func TestArchivePageHandlerAllTypesAndSearch(t *testing.T) {
+	ts, store, _, _ := newTestServerMultiLocation(t)
+
+	u := "https://archive.test"
+	store.WritePage("g1", models.Page{
+		PageName: "G1",
+		Groups:   []models.Group{{Title: "Grp", Items: []models.Item{{Title: "ArchTarget", URL: &u}}}},
+	}, "default") //nolint:errcheck
+	noteSlug, _, _, _ := store.WriteNotePage("", "# N1\n\nContent", "default")
+	wbSlug, _, _, _ := store.WriteWhiteboardPage("", `{"page-name":"W1"}`, "default")
+	xmlData := `<?xml version="1.0" encoding="UTF-8"?><bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"><bpmn:process id="P1" name="B1"/></bpmn:definitions>`
+	bpmnSlug, _, _, _ := store.WriteBpmnPage("", `{"page-name":"B1","bpmn_xml":"`+strings.ReplaceAll(xmlData, `"`, `\"`)+`"}`, "default")
+
+	for _, slug := range []string{"g1", noteSlug, wbSlug, bpmnSlug} {
+		code, body := put(t, ts, "/api/v1/pages/"+slug+"/archive?location=default", map[string]bool{"archived": true})
+		if code != http.StatusOK {
+			t.Fatalf("archive %s: got %d %v", slug, code, body)
+		}
+		if archived, _ := body["archived"].(bool); !archived {
+			t.Errorf("expected archived=true for %s, got %v", slug, body)
+		}
+	}
+
+	// Verify /api/v1/pages and /api/v1/bootstrap include archived=true
+	resp, err := http.Get(ts.URL + "/api/v1/pages?location=default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var metas []models.PageMeta
+	if err := json.NewDecoder(resp.Body).Decode(&metas); err != nil {
+		t.Fatal(err)
+	}
+	if len(metas) != 4 {
+		t.Fatalf("expected 4 pages, got %d", len(metas))
+	}
+	for _, m := range metas {
+		if !m.Archived {
+			t.Errorf("expected %s to have Archived=true", m.Slug)
+		}
+	}
+
+	// Archived grid page still readable via original slug
+	if code, _ := get(t, ts, "/api/v1/pages/g1?location=default"); code != http.StatusOK {
+		t.Errorf("GET archived g1 got %d, want 200", code)
+	}
+
+	// Search excludes archived by default, includes with include_archived=true
+	searchResp1, err := http.Get(ts.URL + "/api/v1/search?q=archtarget")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = searchResp1.Body.Close() }()
+	var sr1 []models.SearchResult
+	_ = json.NewDecoder(searchResp1.Body).Decode(&sr1)
+	if len(sr1) != 0 {
+		t.Errorf("expected 0 search results without include_archived, got %+v", sr1)
+	}
+
+	searchResp2, err := http.Get(ts.URL + "/api/v1/search?q=archtarget&include_archived=true")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = searchResp2.Body.Close() }()
+	var sr2 []models.SearchResult
+	_ = json.NewDecoder(searchResp2.Body).Decode(&sr2)
+	if len(sr2) != 1 || !sr2[0].Archived {
+		t.Errorf("expected 1 archived search result, got %+v", sr2)
+	}
+
+	// Unarchive g1
+	code, body := put(t, ts, "/api/v1/pages/g1/archive?location=default", map[string]bool{"archived": false})
+	if code != http.StatusOK || body["archived"] != false {
+		t.Errorf("unarchive g1 failed: %d %v", code, body)
+	}
+}
+
+func TestArchivePreservedAcrossGridRenameAndMoves(t *testing.T) {
+	ts, store, _, _ := newTestServerMultiLocation(t)
+
+	// Rename archived grid page
+	store.WritePage("old-g", models.Page{PageName: "Old G", Groups: []models.Group{}}, "default") //nolint:errcheck
+	put(t, ts, "/api/v1/pages/old-g/archive?location=default", map[string]bool{"archived": true})
+	code, _ := put(t, ts, "/api/v1/pages/old-g?location=default", models.Page{PageName: "New G", Groups: []models.Group{}})
+	if code != http.StatusOK {
+		t.Fatalf("rename archived grid failed: %d", code)
+	}
+	if meta, st, _ := store.GetPageMeta("new-g", "default"); st != 0 || !meta.Archived {
+		t.Errorf("expected new-g to preserve Archived=true, got %+v (st=%d)", meta, st)
+	}
+
+	// Move archived pages across locations
+	noteSlug, _, _, _ := store.WriteNotePage("", "# Move Arch Note\n\nBody", "default")
+	wbSlug, _, _, _ := store.WriteWhiteboardPage("", `{"page-name":"Move Arch WB"}`, "default")
+	xmlData := `<?xml version="1.0" encoding="UTF-8"?><bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"><bpmn:process id="P1" name="Move Arch BPMN"/></bpmn:definitions>`
+	bpmnSlug, _, _, _ := store.WriteBpmnPage("", `{"page-name":"Move Arch BPMN","bpmn_xml":"`+strings.ReplaceAll(xmlData, `"`, `\"`)+`"}`, "default")
+
+	for _, slug := range []string{"new-g", noteSlug, wbSlug, bpmnSlug} {
+		put(t, ts, "/api/v1/pages/"+slug+"/archive?location=default", map[string]bool{"archived": true})
+	}
+
+	post(t, ts, "/api/v1/pages/new-g/move-to?location=default", map[string]string{"target_location": "work"})
+	post(t, ts, "/api/v1/notes/"+noteSlug+"/move-to?location=default", map[string]string{"target_location": "work"})
+	post(t, ts, "/api/v1/whiteboards/"+wbSlug+"/move-to?location=default", map[string]string{"target_location": "work"})
+	post(t, ts, "/api/v1/bpmn/"+bpmnSlug+"/move-to?location=default", map[string]string{"target_location": "work"})
+
+	for _, slug := range []string{"new-g", noteSlug, wbSlug, bpmnSlug} {
+		if meta, st, _ := store.GetPageMeta(slug, "work"); st != 0 || !meta.Archived {
+			t.Errorf("moved page %s in work expected Archived=true, got %+v (st=%d)", slug, meta, st)
+		}
+	}
+}
+
+func TestArchivePageHandlerErrorCases(t *testing.T) {
+	defaultDir := t.TempDir()
+	configDir := t.TempDir()
+	docsFS := fstest.MapFS{
+		"docs/pdocs.grid": &fstest.MapFile{Data: []byte(`{"page-name":"PDocs","groups":[]}`)},
+	}
+	store := storage.New(docsFS, configDir)
+	store.SetWorkspaces(map[string]storage.WorkspaceConfig{
+		"default": {Path: defaultDir},
+	}, []string{"default"})
+
+	srv := &handlers.Server{Store: store, ConfigDir: configDir, FrontendFS: stubFrontendFS}
+	ts := httptest.NewServer(handlers.NewRouter(srv))
+	defer ts.Close()
+
+	if code, _ := put(t, ts, "/api/v1/pages/missing/archive?location=default", map[string]bool{"archived": true}); code != http.StatusNotFound {
+		t.Errorf("expected 404, got %d", code)
+	}
+	if code, _ := put(t, ts, "/api/v1/pages/pdocs/archive?location=docs", map[string]bool{"archived": true}); code != http.StatusForbidden {
+		t.Errorf("expected 403 for docs, got %d", code)
+	}
+	req, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/pages/pdocs/archive?location=default", strings.NewReader("{bad"))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusUnprocessableEntity {
+		t.Errorf("expected 422 for invalid JSON, got %d", resp.StatusCode)
+	}
+}

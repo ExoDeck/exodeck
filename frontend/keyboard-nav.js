@@ -1,6 +1,6 @@
 // keyboard-nav.js — Keyboard navigation overlay
 import { state, apiFetch, isHelpWorkspace } from './app.js';
-import { loadPage, toggleSidebar, createGridPage, createNote } from './sidebar.js';
+import { loadPage, toggleSidebar, createGridPage, createNote, isShowArchivedPages } from './sidebar.js';
 import { openNoteWindow, openEncryptedNoteWindow } from './notes.js';
 import { openPasswordWindow } from './password.js';
 import { openTokenWindow } from './token.js';
@@ -62,6 +62,13 @@ function populatePageResult(li, res) {
     badge.textContent = '🔒 hidden';
     li.appendChild(badge);
   }
+  if (res.archived) {
+    li.classList.add('keynav__result-item--archived');
+    const badge = document.createElement('span');
+    badge.className = 'keynav__archived-badge';
+    badge.textContent = 'archived';
+    li.appendChild(badge);
+  }
 }
 
 function populateItemResult(li, res) {
@@ -84,6 +91,14 @@ function populateItemResult(li, res) {
   typeIcon.style.fontSize = '0.85em';
   typeIcon.textContent = `(${res.item_type.replaceAll('_', ' ')})`;
   li.appendChild(typeIcon);
+
+  if (res.archived) {
+    li.classList.add('keynav__result-item--archived');
+    const badge = document.createElement('span');
+    badge.className = 'keynav__archived-badge';
+    badge.textContent = 'archived';
+    li.appendChild(badge);
+  }
 }
 
 function createResultItem(res) {
@@ -115,8 +130,9 @@ async function renderKeyNavResults(query) {
   const searchId = ++currentSearchId;
 
   const allPages = state.pages ?? [];
+  const includeArchived = isShowArchivedPages();
 
-  const visible = allPages.filter(p => !p.hidden);
+  const visible = allPages.filter(p => !p.hidden && (includeArchived || !p.archived));
   const hidden  = allPages.filter(p => p.hidden);
 
   // Visible pages that match the query (or all if query is empty)
@@ -133,7 +149,8 @@ async function renderKeyNavResults(query) {
 
   if (query) {
     try {
-      const items = await apiFetch(`/search?q=${encodeURIComponent(query)}`);
+      const searchUrl = `/search?q=${encodeURIComponent(query)}${includeArchived ? '&include_archived=true' : ''}`;
+      const items = await apiFetch(searchUrl);
       if (searchId !== currentSearchId) return;
       const itemResults = items.map(it => ({ ...it, resultType: 'item' }));
       results = [...results, ...itemResults];

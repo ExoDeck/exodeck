@@ -38,6 +38,7 @@
   --color-border: #272830;
   --color-text: #e2e8f0;
   --color-text-muted: #cbd5e1;
+  --color-archived: #6f7c92;
   --color-accent: #6c8ef5;
   --color-accent-hover: #8aaaf8;
   --color-danger: #e05c5c;
@@ -136,6 +137,7 @@
   --color-border: #ccd0dd;
   --color-text: #111111;
   --color-text-muted: #111111;
+  --color-archived: #7b8494;
   --color-accent: #3b5bdb;
   --color-accent-hover: #2f4ac4;
   --color-warning: #b45309;
@@ -1154,7 +1156,7 @@ a:hover {
   justify-content: center;
   color: var(--color-text-muted);
   border-radius: var(--radius-sm);
-  transition: color var(--transition), background-color var(--transition);
+  transition: color var(--transition), background-color var(--transition), box-shadow var(--transition);
 }
 
 .nav-header__btn svg {
@@ -1174,6 +1176,13 @@ a:hover {
 
 .nav-header__btn--active {
   color: var(--color-accent);
+  background-color: color-mix(in srgb, var(--color-accent) 18%, var(--color-surface-2));
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.28), inset 0 0 0 1px color-mix(in srgb, var(--color-accent) 45%, transparent);
+}
+
+.nav-header__btn--active:hover {
+  color: var(--color-accent);
+  background-color: color-mix(in srgb, var(--color-accent) 26%, var(--color-surface-2));
 }
 
 .nav-header__btn--active svg path {
@@ -3834,6 +3843,20 @@ a:hover {
   opacity: 0.7;
 }
 
+.keynav__result-item--archived {
+  color: var(--color-archived);
+}
+
+.keynav__archived-badge {
+  float: right;
+  font-size: 0.75rem;
+  color: var(--color-archived);
+  border: 1px solid color-mix(in srgb, var(--color-archived) 45%, transparent);
+  border-radius: var(--radius-sm);
+  padding: 0 5px;
+  line-height: 1.4;
+}
+
 /* Workspace Selector Top-Left Positioning & Full Height */
 #workspaceNav {
   align-items: flex-start;
@@ -5758,6 +5781,43 @@ code.inline-code-wrapper .inline-code-copy-btn .copy-icon-success {
 
 .sidebar__outline-list .sidebar__label {
   color: var(--color-primary, #2563eb);
+}
+
+/* Archived category and pages in Navigator */
+.sidebar__group--archived {
+  margin-top: var(--space-sm);
+  padding-top: var(--space-xs);
+  border-top: 1px solid var(--color-border);
+}
+
+.sidebar__group--archived > .sidebar__group-summary,
+.sidebar__group--archived .sidebar__page,
+.sidebar__group--archived .sidebar__group-summary,
+.sidebar__group--archived .sidebar__label,
+.sidebar__location-list--folder-view .sidebar__group--archived .sidebar__label {
+  color: var(--color-archived);
+}
+
+.sidebar__group--archived .sidebar__page-type-icon {
+  opacity: 0.55;
+}
+
+.sidebar__group--archived .sidebar__page:hover,
+.sidebar__group--archived .sidebar__page:focus-visible,
+.sidebar__group--archived .sidebar__page.sidebar__item--focused,
+.sidebar__group--archived .sidebar__page--active,
+.sidebar__group--archived .sidebar__group-summary:hover,
+.sidebar__group--archived .sidebar__group-summary:focus-visible,
+.sidebar__group--archived .sidebar__group-summary.sidebar__item--focused,
+.sidebar__group--archived .sidebar__group-summary--active {
+  color: var(--color-text);
+}
+
+.sidebar__group--archived .sidebar__page:hover .sidebar__label,
+.sidebar__group--archived .sidebar__page--active .sidebar__label,
+.sidebar__group--archived .sidebar__group-summary:hover .sidebar__label,
+.sidebar__group--archived .sidebar__group-summary--active .sidebar__label {
+  color: var(--color-text);
 }
 
 /* ============================================================

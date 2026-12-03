@@ -230,7 +230,7 @@ func (s *Server) toolListWorkspaces(_ context.Context, args json.RawMessage) (in
 		count := 0
 		if status == 0 {
 			for _, p := range pages {
-				if p.Hidden && !in.IncludeHidden {
+				if (p.Hidden || p.Archived) && !in.IncludeHidden {
 					continue
 				}
 				count++
@@ -634,7 +634,7 @@ func (s *Server) toolListPages(_ context.Context, args json.RawMessage) (interfa
 			return nil, errors.New(errMsg)
 		}
 		for _, p := range pages {
-			if p.Hidden && !in.IncludeHidden {
+			if (p.Hidden || p.Archived) && !in.IncludeHidden {
 				continue
 			}
 			if in.PageType != "" && !strings.EqualFold(p.PageType, in.PageType) {
@@ -687,7 +687,7 @@ func (s *Server) toolSearch(_ context.Context, args json.RawMessage) (interface{
 			continue
 		}
 		for _, meta := range pages {
-			if meta.Hidden && !in.IncludeHidden {
+			if (meta.Hidden || meta.Archived) && !in.IncludeHidden {
 				continue
 			}
 			if in.PageType != "" && !strings.EqualFold(meta.PageType, in.PageType) {
