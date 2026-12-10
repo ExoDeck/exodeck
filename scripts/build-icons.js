@@ -15,7 +15,7 @@ const ICONS = [
     'keyboard_arrow_down', 'keyboard_arrow_up', 'more_horiz', 'more_vert',
     'open_with', 'print', 'unfold_more', 'unfold_less', 'arrow_back',
     'grid_view', 'description', 'draw', 'schema', 'folder', 'sync', 'help', 'settings',
-    'key', 'password', 'lock', 'drag_indicator', 'notifications', 'archive', 'unarchive'
+    'key', 'password', 'lock', 'drag_indicator', 'notifications', 'archive', 'unarchive', 'home', 'arrow_forward'
 ];
 
 // Deduplicate and encode icons

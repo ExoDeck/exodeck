@@ -1,5 +1,5 @@
 // sidebar.js — Sidebar component
-import { state, apiFetch, refreshPages, withLocation, isHelpWorkspace, showStyledConfirmModal } from './app.js';
+import { state, apiFetch, refreshPages, withLocation, isHelpWorkspace, showStyledConfirmModal, getWorkspaceStartPage } from './app.js';
 import {
   parseApiError,
   showErrorBubble,
@@ -113,6 +113,7 @@ function insertPageIntoTree(root, page) {
           slug: existingPage.slug,
           page_type: existingPage.page_type,
           archived: Boolean(existingPage.archived),
+          startpage: Boolean(existingPage.startpage),
           children: [],
           task_status: existingPage.task_status || '',
         };
@@ -132,6 +133,7 @@ function insertPageIntoTree(root, page) {
     existingGroup.slug = page.slug;
     existingGroup.page_type = page.page_type;
     existingGroup.archived = Boolean(page.archived);
+    existingGroup.startpage = Boolean(page.startpage);
     if (taskStatus) existingGroup.task_status = taskStatus;
   } else {
     current.children.push({
@@ -140,6 +142,7 @@ function insertPageIntoTree(root, page) {
       slug: page.slug,
       page_type: page.page_type,
       archived: Boolean(page.archived),
+      startpage: Boolean(page.startpage),
       task_status: taskStatus,
     });
   }
@@ -315,6 +318,7 @@ const SVG_LINK = `<span class="material-symbols-outlined" style="font-size: 16px
 const SVG_TRASH = `<span class="material-symbols-outlined" style="font-size: 16px;" aria-hidden="true">delete</span>`;
 const SVG_ARCHIVE = `<span class="material-symbols-outlined" style="font-size: 16px;" aria-hidden="true">archive</span>`;
 const SVG_UNARCHIVE = `<span class="material-symbols-outlined" style="font-size: 16px;" aria-hidden="true">unarchive</span>`;
+const SVG_STARTPAGE = `<span class="material-symbols-outlined" style="font-size: 16px;" aria-hidden="true">home</span>`;
 const SVG_MOVE = `<span class="material-symbols-outlined" style="font-size: 16px;" aria-hidden="true">open_with</span>`;
 const SVG_PRINT = `<span class="material-symbols-outlined" style="font-size: 16px;" aria-hidden="true">print</span>`;
 const SVG_GRID = `<span class="material-symbols-outlined" style="font-size: 16px;" aria-hidden="true">grid_view</span>`;
@@ -453,6 +457,9 @@ async function buildInfoModalContent(pageMeta, location, slug) {
 
   addInfoRow(table, 'Page Name', pageMeta.page_name);
   addInfoRow(table, 'Filename', pageMeta.file_name, true);
+  if (pageMeta.startpage) {
+    addInfoRow(table, 'Startpage', 'Yes');
+  }
   if (pageMeta.archived) {
     addInfoRow(table, 'Status', 'Archived');
   }
@@ -784,9 +791,33 @@ export function createPageActionMenu(slug, name, pageType, location, inHeader = 
     showMoveToLocationModal(slug, name, pageType, location);
   });
 
+  const startpageItem = document.createElement('button');
+  startpageItem.type = 'button';
+  startpageItem.className = 'add-page-menu__item';
+  const syncStartpageItem = () => {
+    const pageMeta = state.pages.find(p => p.slug === slug && (location ? p.location === location : true));
+    const isArchived = Boolean(pageMeta?.archived);
+    const isStartpage = Boolean(pageMeta?.startpage) && !isArchived;
+    startpageItem.hidden = isArchived;
+    startpageItem.dataset.startpage = String(isStartpage);
+    startpageItem.classList.toggle('add-page-menu__item--active', isStartpage);
+    startpageItem.innerHTML = isStartpage
+      ? `${SVG_STARTPAGE} <span>Remove as startpage</span>`
+      : `${SVG_STARTPAGE} <span>Set as startpage</span>`;
+  };
+  syncStartpageItem();
+  startpageItem.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const nextStartpage = startpageItem.dataset.startpage !== 'true';
+    closeMenu();
+    toggleStartpage(slug, location, nextStartpage).catch(console.error);
+  });
+
   menuPanel.appendChild(copyLinkItem);
   menuPanel.appendChild(copyMdItem);
   menuPanel.appendChild(copyGroupSep);
+  menuPanel.appendChild(startpageItem);
   menuPanel.appendChild(moveItem);
 
   if (pageType === 'note' || pageType === 'whiteboard' || pageType === 'bpmn') {
@@ -841,12 +872,22 @@ export function createPageActionMenu(slug, name, pageType, location, inHeader = 
   menuWrapper.appendChild(menuPanel);
 
   const onBeforeOpen = () => {
+    syncStartpageItem();
     syncArchiveItem();
     renderExtraItems();
   };
   wirePageActionMenu(menuTrigger, menuPanel, closeMenu, onBeforeOpen, headerOptions);
 
   return menuWrapper;
+}
+
+function createStartpageIndicator() {
+  const badge = document.createElement('span');
+  badge.className = 'sidebar__startpage-icon';
+  badge.title = 'Startpage';
+  badge.setAttribute('aria-label', 'Startpage');
+  badge.innerHTML = `<span class="material-symbols-outlined" aria-hidden="true">home</span>`;
+  return badge;
 }
 
 /**
@@ -898,6 +939,9 @@ function createPageButton(node, depth = 0, location = null, isFloating = false) 
   a.appendChild(icon);
 
   a.appendChild(label);
+  if (node.startpage && !node.archived) {
+    a.appendChild(createStartpageIndicator());
+  }
   if (!isHelpWorkspace(location)) {
     a.appendChild(createPageActionMenu(node.slug, node.name, node.page_type, location));
   }
@@ -977,6 +1021,9 @@ function renderGroupNode(node, container, depth, location, isFloating = false) {
     label.className = 'sidebar__label';
     label.textContent = node.name;
     link.appendChild(label);
+    if (node.startpage && !node.archived) {
+      link.appendChild(createStartpageIndicator());
+    }
 
     link.addEventListener('click', (e) => {
       if (e.target.closest('.sidebar__page-menu')) return;
@@ -1089,8 +1136,9 @@ function renderWorkspaceSelectionArea(wsArea, orderedLocations, activeLocation, 
   if (!wsArea) return;
   wsArea.innerHTML = '';
   orderedLocations.forEach((loc, i) => {
-    const pagesInLoc = (byLocation.get(loc) || []).filter(p => !p.archived);
-    const firstSlug = pagesInLoc.length > 0 ? pagesInLoc[0].slug : '';
+    const pagesInLoc = byLocation.get(loc) || [];
+    const startPage = getWorkspaceStartPage(loc, pagesInLoc);
+    const firstSlug = startPage ? startPage.slug : '';
     const a = document.createElement('a');
     a.className = 'sidebar__workspace-item';
     a.dataset.location = loc;
@@ -1104,9 +1152,9 @@ function renderWorkspaceSelectionArea(wsArea, orderedLocations, activeLocation, 
       e.preventDefault();
       state.currentLocation = loc;
       renderPageList();
-      const pagesInLoc = byLocation.get(loc);
-      if (pagesInLoc && pagesInLoc.length > 0) {
-        void loadPage(pagesInLoc[0].slug, loc);
+      const targetPage = getWorkspaceStartPage(loc, byLocation.get(loc) || []);
+      if (targetPage) {
+        void loadPage(targetPage.slug, loc);
       }
     });
 
@@ -1635,10 +1683,7 @@ export function createNote(targetLocation = null) {
         return;
       }
       const visiblePages = state.pages.filter(p => !p.hidden && !p.archived && (docsVisible || !isHelpWorkspace(p.location)));
-      const locPages = effectiveLocation
-        ? visiblePages.filter(p => (p.location ?? '') === effectiveLocation)
-        : visiblePages;
-      const first = locPages.length > 0 ? locPages[0] : visiblePages[0];
+      const first = (effectiveLocation ? getWorkspaceStartPage(effectiveLocation, visiblePages) : null) ?? visiblePages[0];
       if (first) {
         void loadPage(first.slug, first.location ?? null);
       } else {
@@ -1744,10 +1789,7 @@ export function createGridPage(targetLocation = null) {
       return;
     }
     const visiblePages = (state.pages ?? []).filter(p => !p.hidden && !p.archived && (docsVisible || !isHelpWorkspace(p.location)));
-    const locPages = effectiveLocation
-      ? visiblePages.filter(p => (p.location ?? '') === effectiveLocation)
-      : visiblePages;
-    const first = locPages[0] ?? visiblePages[0];
+    const first = (effectiveLocation ? getWorkspaceStartPage(effectiveLocation, visiblePages) : null) ?? visiblePages[0];
     if (first) {
       await loadPage(first.slug, first.location ?? null);
     } else {
@@ -1864,9 +1906,7 @@ async function resetActivePageToWorkspaceFirst(slug, location) {
   setHeaderBreadcrumbs(null);
   state.currentSlug = null;
   state.currentPage = null;
-  const firstPage = (state.pages ?? []).find(
-    p => !p.hidden && !p.archived && (resolvedLocation ? p.location === resolvedLocation : true)
-  );
+  const firstPage = getWorkspaceStartPage(resolvedLocation);
   if (firstPage) {
     await loadPage(firstPage.slug, firstPage.location ?? null);
   } else {
@@ -1874,6 +1914,19 @@ async function resetActivePageToWorkspaceFirst(slug, location) {
     document.getElementById('pageTitle').textContent = '';
     document.getElementById('contentActions').innerHTML = '';
     updateSidebarVisibility(null);
+  }
+}
+
+async function toggleStartpage(slug, location, nextStartpage) {
+  try {
+    await apiFetch(withLocation(`/pages/${encodeURIComponent(slug)}/startpage`, location), {
+      method: 'PUT',
+      body: JSON.stringify({ startpage: nextStartpage }),
+    });
+    await refreshPages();
+    renderPageList();
+  } catch (err) {
+    console.error('[ExoDeck] Failed to update startpage:', err);
   }
 }
 
@@ -2898,13 +2951,14 @@ export function initSidebar() {
               docsVisible = false;
               renderPageList();
               const target = availableWorkspaces[0];
-              const firstPage = state.pages.find(p => p.location === target && !p.hidden && !p.archived);
+              const firstPage = getWorkspaceStartPage(target);
               if (firstPage) void loadPage(firstPage.slug, target);
             }
           } else {
             docsVisible = true;
             renderPageList();
-            const firstDocsPage = state.pages.find(p => isHelpWorkspace(p.location) && !p.hidden);
+            const helpPage = state.pages.find(p => isHelpWorkspace(p.location) && !p.hidden);
+            const firstDocsPage = helpPage ? (getWorkspaceStartPage(helpPage.location) ?? helpPage) : null;
             if (firstDocsPage) void loadPage(firstDocsPage.slug, firstDocsPage.location ?? 'ExoDeck');
           }
         };
@@ -2980,7 +3034,8 @@ export function initSidebar() {
 
   const hasRouteInUrl = window.location.pathname.split('/').some(Boolean);
   if (!hasRouteInUrl) {
-    const first = state.pages.find(p => !p.hidden && !p.archived && (docsVisible || !isHelpWorkspace(p.location)));
+    const firstVisible = state.pages.find(p => !p.hidden && !p.archived && (docsVisible || !isHelpWorkspace(p.location)));
+    const first = firstVisible ? (getWorkspaceStartPage(firstVisible.location) ?? firstVisible) : null;
     if (first) void loadPage(first.slug, first.location ?? null);
   }
 

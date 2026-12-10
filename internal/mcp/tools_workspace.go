@@ -170,6 +170,7 @@ type WorkspaceSummary struct {
 	Name      string `json:"name"`
 	Path      string `json:"path"`
 	Hidden    bool   `json:"hidden"`
+	Startpage string `json:"startpage,omitempty"`
 	PageCount int    `json:"page_count"`
 }
 
@@ -228,8 +229,12 @@ func (s *Server) toolListWorkspaces(_ context.Context, args json.RawMessage) (in
 		}
 		pages, status, _ := s.Store.ListPages(name)
 		count := 0
+		startpage := ""
 		if status == 0 {
 			for _, p := range pages {
+				if p.Startpage && !p.Hidden && !p.Archived {
+					startpage = p.Slug
+				}
 				if (p.Hidden || p.Archived) && !in.IncludeHidden {
 					continue
 				}
@@ -240,6 +245,7 @@ func (s *Server) toolListWorkspaces(_ context.Context, args json.RawMessage) (in
 			Name:      name,
 			Path:      cfg.Path,
 			Hidden:    cfg.Hidden,
+			Startpage: startpage,
 			PageCount: count,
 		})
 	}

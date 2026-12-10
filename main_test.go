@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"io/fs"
 	"os"
@@ -11,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/ExoDeck/exodeck/internal/models"
+	"github.com/ExoDeck/exodeck/internal/storage"
 )
 
 func TestPrintBanner(t *testing.T) {
@@ -85,6 +85,8 @@ func TestSetupLogger(t *testing.T) {
 
 func TestEmbeddedHelpGrid(t *testing.T) {
 	var foundHelpGrid bool
+	var foundManifest bool
+	mdFiles := map[string]string{}
 	err := fs.WalkDir(DocsFS, "docs", func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -92,11 +94,17 @@ func TestEmbeddedHelpGrid(t *testing.T) {
 		if d.IsDir() {
 			return nil
 		}
-		if strings.EqualFold(filepath.Ext(d.Name()), ".md") {
-			t.Errorf("unexpected legacy markdown file in embedded docs: %s", p)
-		}
-		if p == "docs/help.grid" {
+		switch {
+		case p == "docs/help.grid":
 			foundHelpGrid = true
+		case p == "docs/.exodeck.json":
+			foundManifest = true
+		case strings.EqualFold(filepath.Ext(d.Name()), ".md"):
+			content, readErr := fs.ReadFile(DocsFS, p)
+			if readErr != nil {
+				return readErr
+			}
+			mdFiles[p] = string(content)
 		}
 		return nil
 	})
@@ -105,6 +113,24 @@ func TestEmbeddedHelpGrid(t *testing.T) {
 	}
 	if !foundHelpGrid {
 		t.Fatalf("expected docs/help.grid in embedded DocsFS")
+	}
+	if !foundManifest {
+		t.Fatalf("expected docs/.exodeck.json in embedded DocsFS")
+	}
+	if len(mdFiles) != 9 {
+		t.Fatalf("expected 9 embedded help markdown files, got %d", len(mdFiles))
+	}
+
+	rawManifest, err := fs.ReadFile(DocsFS, "docs/.exodeck.json")
+	if err != nil {
+		t.Fatalf("fs.ReadFile(DocsFS, docs/.exodeck.json): %v", err)
+	}
+	var manifest storage.WorkspaceManifest
+	if err := json.Unmarshal(rawManifest, &manifest); err != nil {
+		t.Fatalf("json.Unmarshal(.exodeck.json): %v", err)
+	}
+	if manifest.Startpage != "help" {
+		t.Errorf("manifest.Startpage = %q, want %q", manifest.Startpage, "help")
 	}
 
 	raw, err := fs.ReadFile(DocsFS, "docs/help.grid")
@@ -126,28 +152,60 @@ func TestEmbeddedHelpGrid(t *testing.T) {
 		t.Errorf("expected first group to be sticky note titled Welcome, got %+v", page.Groups[0])
 	}
 
-	noteItems := 0
+	// Verify every embedded markdown note is valid UTF-8, has an H1, and has no dangling .md) links.
+	noteSlugs := map[string]bool{}
+	for p, content := range mdFiles {
+		if !utf8.ValidString(content) || len(strings.TrimSpace(content)) == 0 {
+			t.Errorf("markdown file %s is empty or invalid UTF-8", p)
+			continue
+		}
+		h1 := storage.ExtractH1(content)
+		if h1 == "" {
+			t.Errorf("markdown file %s missing # H1 heading", p)
+			continue
+		}
+		if strings.Contains(content, ".md)") {
+			t.Errorf("markdown file %s contains dangling .md) link", p)
+		}
+		noteSlugs[storage.Slugify(h1)] = true
+	}
+
+	// Verify all 9 items in help.grid are internal links pointing to the extracted markdown notes.
+	linkItems := 0
 	for _, grp := range page.Groups[1:] {
 		for _, item := range grp.Items {
-			if item.Text == nil || strings.TrimSpace(*item.Text) == "" {
-				t.Errorf("group %q item %q has empty text", grp.Title, item.Title)
+			if item.Text != nil {
+				t.Errorf("group %q item %q unexpectedly still has inline text", grp.Title, item.Title)
+			}
+			if item.URL == nil || !strings.HasPrefix(*item.URL, "/") {
+				t.Errorf("group %q item %q expected internal URL starting with '/', got %v", grp.Title, item.Title, item.URL)
 				continue
 			}
-			decoded, err := base64.StdEncoding.DecodeString(*item.Text)
-			if err != nil {
-				t.Errorf("group %q item %q invalid base64: %v", grp.Title, item.Title, err)
-				continue
+			targetSlug := strings.TrimPrefix(*item.URL, "/")
+			if !noteSlugs[targetSlug] {
+				t.Errorf("group %q item %q links to %q which does not match any embedded doc note", grp.Title, item.Title, targetSlug)
 			}
-			if !utf8.Valid(decoded) || len(strings.TrimSpace(string(decoded))) == 0 {
-				t.Errorf("group %q item %q decoded text is empty or invalid UTF-8", grp.Title, item.Title)
-			}
-			if strings.Contains(string(decoded), ".md)") {
-				t.Errorf("group %q item %q contains dangling .md) link", grp.Title, item.Title)
-			}
-			noteItems++
+			linkItems++
 		}
 	}
-	if noteItems != 9 {
-		t.Errorf("total help note items = %d, want 9", noteItems)
+	if linkItems != 9 {
+		t.Errorf("total help link items = %d, want 9", linkItems)
+	}
+
+	// Verify Store loads DocsFS with help as the ExoDeck workspace startpage.
+	store := storage.New(DocsFS, t.TempDir())
+	store.InitCache()
+	if got, code, _ := store.GetStartpage("ExoDeck"); code != 0 || got != "help" {
+		t.Errorf("Store.GetStartpage(ExoDeck) = %q (code=%d), want %q", got, code, "help")
+	}
+	pages, code, _ := store.ListPages("ExoDeck")
+	if code != 0 || len(pages) != 10 {
+		t.Fatalf("Store.ListPages(ExoDeck) len=%d (code=%d), want 10", len(pages), code)
+	}
+	for _, p := range pages {
+		wantStart := p.Slug == "help"
+		if p.Startpage != wantStart {
+			t.Errorf("ExoDeck page %s Startpage=%v, want %v", p.Slug, p.Startpage, wantStart)
+		}
 	}
 }

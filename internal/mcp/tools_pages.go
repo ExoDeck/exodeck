@@ -955,6 +955,9 @@ func (s *Server) toolUpdateGridPage(_ context.Context, args json.RawMessage) (in
 
 	newSlug := storage.Slugify(page.PageName)
 	if newSlug != in.Slug {
+		oldMeta, metaSt, _ := s.Store.GetPageMeta(in.Slug, wsName)
+		wasStartpage := metaSt == 0 && oldMeta.Startpage
+
 		if wSt, wMsg := s.Store.WritePage(newSlug, page, wsName); wSt != 0 {
 			return nil, errors.New(wMsg)
 		}
@@ -967,6 +970,9 @@ func (s *Server) toolUpdateGridPage(_ context.Context, args json.RawMessage) (in
 		}
 		_, _ = s.Store.DeletePage(in.Slug, wsName)
 		_ = s.Store.UpdateLinksAfterPageRename(in.Slug, newSlug, wsName)
+		if wasStartpage && !page.Hidden && !oldMeta.Archived {
+			_, _, _ = s.Store.SetStartpage(newSlug, wsName)
+		}
 	} else {
 		if wSt, wMsg := s.Store.WritePage(in.Slug, page, wsName); wSt != 0 {
 			return nil, errors.New(wMsg)

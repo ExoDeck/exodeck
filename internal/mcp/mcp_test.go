@@ -1648,3 +1648,37 @@ func TestHTTPTransportOriginRestriction(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkspaceStartpageInMCP(t *testing.T) {
+	srv, _, _ := newTestServer(t)
+
+	_, isErr := callToolHelper(t, srv, "create_grid_page", map[string]interface{}{
+		"page_name": "Landing Grid",
+		"workspace": "Main",
+	})
+	if isErr {
+		t.Fatalf("create_grid_page failed")
+	}
+
+	if _, code, errMsg := srv.Store.SetStartpage("landing-grid", "Main"); code != 0 {
+		t.Fatalf("SetStartpage failed: %d %s", code, errMsg)
+	}
+
+	wsOut, isErr := callToolHelper(t, srv, "list_workspaces", map[string]interface{}{})
+	if isErr || !strings.Contains(wsOut, `"startpage": "landing-grid"`) {
+		t.Fatalf("expected list_workspaces to include startpage, got: %s", wsOut)
+	}
+
+	// Rename via MCP update_grid_page preserves startpage
+	_, isErr = callToolHelper(t, srv, "update_grid_page", map[string]interface{}{
+		"slug":      "landing-grid",
+		"workspace": "Main",
+		"page_name": "Home Grid",
+	})
+	if isErr {
+		t.Fatalf("update_grid_page rename failed")
+	}
+	if got, _, _ := srv.Store.GetStartpage("Main"); got != "home-grid" {
+		t.Errorf("expected startpage updated to home-grid after MCP rename, got %q", got)
+	}
+}

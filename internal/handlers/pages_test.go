@@ -657,3 +657,115 @@ func TestArchivePageHandlerErrorCases(t *testing.T) {
 		t.Errorf("expected 422 for invalid JSON, got %d", resp.StatusCode)
 	}
 }
+
+// --------------------------------------------------------------------------
+// Startpage
+// --------------------------------------------------------------------------
+
+func TestStartpageHandlerCRUDRenameMoveAndErrors(t *testing.T) {
+	ts, store, defaultDir, workDir := newTestServerMultiLocation(t)
+
+	store.WritePage("alpha", models.Page{PageName: "Alpha", Groups: []models.Group{}}, "default") //nolint:errcheck
+	store.WritePage("zebra", models.Page{PageName: "Zebra", Groups: []models.Group{}}, "default") //nolint:errcheck
+	store.WritePage("work-home", models.Page{PageName: "Work Home", Groups: []models.Group{}}, "work") //nolint:errcheck
+	store.SetStartpage("work-home", "work")                                                            //nolint:errcheck
+
+	// Set zebra as startpage
+	code, body := put(t, ts, "/api/v1/pages/zebra/startpage?location=default", map[string]bool{"startpage": true})
+	if code != http.StatusOK || body["startpage"] != true {
+		t.Fatalf("set startpage zebra: got %d %v", code, body)
+	}
+	if _, err := os.Stat(filepath.Join(defaultDir, ".exodeck.json")); err != nil {
+		t.Fatalf("expected .exodeck.json in default workspace: %v", err)
+	}
+
+	// Bootstrap reflects startpage=true on zebra only
+	code, boot := get(t, ts, "/api/v1/bootstrap")
+	if code != http.StatusOK {
+		t.Fatalf("bootstrap got %d", code)
+	}
+	pagesMap := boot["pages"].(map[string]interface{})
+	defaultPages := pagesMap["default"].([]interface{})
+	if len(defaultPages) != 2 {
+		t.Fatalf("expected 2 pages in default, got %d", len(defaultPages))
+	}
+	for _, raw := range defaultPages {
+		p := raw.(map[string]interface{})
+		if p["slug"] == "zebra" && p["startpage"] != true {
+			t.Errorf("expected zebra startpage=true in bootstrap, got %v", p)
+		}
+		if p["slug"] == "alpha" && p["startpage"] == true {
+			t.Errorf("expected alpha not to be startpage, got %v", p)
+		}
+	}
+
+	// Grid page rename preserves startpage
+	code, _ = put(t, ts, "/api/v1/pages/zebra?location=default", models.Page{PageName: "Zebra Renamed", Groups: []models.Group{}})
+	if code != http.StatusOK {
+		t.Fatalf("rename grid startpage failed: %d", code)
+	}
+	if meta, st, _ := store.GetPageMeta("zebra-renamed", "default"); st != 0 || !meta.Startpage {
+		t.Errorf("expected zebra-renamed to preserve startpage=true, got %+v (st=%d)", meta, st)
+	}
+
+	// Moving startpage to another location clears source startpage and preserves target workspace startpage
+	code, _ = post(t, ts, "/api/v1/pages/zebra-renamed/move-to?location=default", map[string]string{"target_location": "work"})
+	if code != http.StatusNoContent {
+		t.Fatalf("move startpage failed: %d", code)
+	}
+	if got, _, _ := store.GetStartpage("default"); got != "" {
+		t.Errorf("expected default startpage cleared after move, got %q", got)
+	}
+	if got, _, _ := store.GetStartpage("work"); got != "work-home" {
+		t.Errorf("expected work startpage preserved as work-home, got %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(workDir, ".exodeck.json")); err != nil {
+		t.Errorf("expected .exodeck.json preserved in workDir: %v", err)
+	}
+
+	// Unsetting a non-startpage leaves existing startpage intact
+	store.SetStartpage("alpha", "default") //nolint:errcheck
+	code, body = put(t, ts, "/api/v1/pages/zebra-renamed/startpage?location=work", map[string]bool{"startpage": false})
+	if code != http.StatusOK || body["startpage"] == true {
+		t.Errorf("unset non-startpage: got %d %v", code, body)
+	}
+	if got, _, _ := store.GetStartpage("work"); got != "work-home" {
+		t.Errorf("unsetting non-startpage altered work startpage to %q", got)
+	}
+
+	// Unsetting active startpage clears it
+	code, body = put(t, ts, "/api/v1/pages/alpha/startpage?location=default", map[string]bool{"startpage": false})
+	if code != http.StatusOK || body["startpage"] == true {
+		t.Errorf("unset active startpage: got %d %v", code, body)
+	}
+	if got, _, _ := store.GetStartpage("default"); got != "" {
+		t.Errorf("expected default startpage cleared, got %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(defaultDir, ".exodeck.json")); !os.IsNotExist(err) {
+		t.Errorf("expected default .exodeck.json removed, err=%v", err)
+	}
+
+	// Error cases: 404, 403, 400 (archived), 422 (bad JSON)
+	if code, _ := put(t, ts, "/api/v1/pages/missing/startpage?location=default", map[string]bool{"startpage": true}); code != http.StatusNotFound {
+		t.Errorf("expected 404, got %d", code)
+	}
+	if code, _ := put(t, ts, "/api/v1/pages/help/startpage?location=docs", map[string]bool{"startpage": true}); code != http.StatusForbidden {
+		t.Errorf("expected 403 for docs set, got %d", code)
+	}
+	if code, _ := put(t, ts, "/api/v1/pages/help/startpage?location=docs", map[string]bool{"startpage": false}); code != http.StatusForbidden {
+		t.Errorf("expected 403 for docs unset, got %d", code)
+	}
+	put(t, ts, "/api/v1/pages/alpha/archive?location=default", map[string]bool{"archived": true})
+	if code, _ := put(t, ts, "/api/v1/pages/alpha/startpage?location=default", map[string]bool{"startpage": true}); code != http.StatusBadRequest {
+		t.Errorf("expected 400 for archived page, got %d", code)
+	}
+	req, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/pages/alpha/startpage?location=default", strings.NewReader("{bad"))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusUnprocessableEntity {
+		t.Errorf("expected 422 for invalid JSON, got %d", resp.StatusCode)
+	}
+}

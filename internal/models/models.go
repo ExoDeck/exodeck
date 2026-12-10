@@ -71,6 +71,7 @@ type PageMeta struct {
 	PageName   string  `json:"page_name"`
 	Hidden     bool    `json:"hidden"`
 	Archived   bool    `json:"archived"`
+	Startpage  bool    `json:"startpage,omitempty"`
 	CustomSort bool    `json:"custom_sort"`
 	PageType   string  `json:"page_type"` // "grid", "note", "whiteboard", or "bpmn"
 	Location   string  `json:"location"`

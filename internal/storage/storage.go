@@ -121,6 +121,7 @@ type Store struct {
 	configDir     string
 	workspaces    map[string]WorkspaceConfig // name → config
 	workspaceOrd  []string                   // ordered workspace names
+	startpages    map[string]string          // workspaceName → startpage slug
 	pageEntries   map[CacheKey]PageEntry     // metadata + paths for all files
 	searchIndex   []models.SearchResult
 	taskIndex     []models.TaskIndexItem
@@ -143,6 +144,7 @@ func New(docsFS fs.FS, configDir string) *Store {
 		configDir:    configDir,
 		workspaces:   map[string]WorkspaceConfig{},
 		workspaceOrd: []string{},
+		startpages:   map[string]string{},
 		pageEntries:  map[CacheKey]PageEntry{},
 		searchIndex:  []models.SearchResult{},
 		taskIndex:    []models.TaskIndexItem{},
@@ -155,6 +157,7 @@ func (s *Store) SetWorkspaces(locs map[string]WorkspaceConfig, order []string) {
 	s.mu.Lock()
 	s.workspaces = locs
 	s.workspaceOrd = order
+	s.startpages = map[string]string{}
 	s.mu.Unlock()
 	s.InitCache()
 }
@@ -486,8 +489,10 @@ func (s *Store) loadDiskWorkspaceLocked(path string, walkFn func(string, bool, e
 func (s *Store) loadWorkspaceLocked(locName, path string, currentFiles map[string]bool) {
 	walkFn := s.makeWalkFn(locName, currentFiles)
 	if isHelpWorkspace(locName) {
+		s.loadDocsManifestLocked()
 		s.loadDocsWorkspaceLocked(walkFn)
 	} else {
+		s.loadWorkspaceManifestLocked(locName, path)
 		s.loadDiskWorkspaceLocked(path, walkFn)
 	}
 }
@@ -652,7 +657,9 @@ func (s *Store) ListPages(location string) ([]models.PageMeta, int, string) {
 			if isIgnoredDotFile(entry.RelPath) || strings.HasPrefix(entry.Meta.Slug, ".") {
 				continue
 			}
-			pages = append(pages, entry.Meta)
+			meta := entry.Meta
+			meta.Startpage = s.isActiveStartpageLocked(name, meta)
+			pages = append(pages, meta)
 		}
 	}
 
@@ -671,11 +678,16 @@ func (s *Store) GetPageMeta(slug, location string) (models.PageMeta, int, string
 
 	s.mu.RLock()
 	entry, ok := s.pageEntries[CacheKey{name, slug}]
+	var meta models.PageMeta
+	if ok {
+		meta = entry.Meta
+		meta.Startpage = s.isActiveStartpageLocked(name, meta)
+	}
 	s.mu.RUnlock()
 	if !ok {
 		return models.PageMeta{}, 404, fmt.Sprintf("page '%s' not found", slug)
 	}
-	return entry.Meta, 0, ""
+	return meta, 0, ""
 }
 
 // SetPageArchived archives or unarchives a page by adding/removing a leading dot on its filename
@@ -708,7 +720,12 @@ func (s *Store) SetPageArchived(slug, location string, archived bool) (models.Pa
 	if newRelPath == entry.RelPath {
 		entry.Meta.Archived = archived
 		s.pageEntries[key] = entry
-		return entry.Meta, 0, ""
+		if archived {
+			s.clearStartpageIfMatchesLocked(name, path, slug)
+		}
+		meta := entry.Meta
+		meta.Startpage = s.isActiveStartpageLocked(name, meta)
+		return meta, 0, ""
 	}
 
 	oldFullPath := filepath.Join(path, entry.RelPath)
@@ -730,9 +747,14 @@ func (s *Store) SetPageArchived(slug, location string, archived bool) (models.Pa
 	entry.Meta.Archived = archived
 	entry.Meta.FileName = filepath.ToSlash(newRelPath)
 	s.pageEntries[key] = entry
+	if archived {
+		s.clearStartpageIfMatchesLocked(name, path, slug)
+	}
 	s.saveIndex()
 
-	return entry.Meta, 0, ""
+	meta := entry.Meta
+	meta.Startpage = s.isActiveStartpageLocked(name, meta)
+	return meta, 0, ""
 }
 
 // ReadPage returns a deep copy of the cached page.
@@ -842,6 +864,9 @@ func (s *Store) WritePage(slug string, page models.Page, location string) (int, 
 	s.addSearchIndexItemsLocked(page, name, slug)
 	s.removeTaskIndexItemsLocked(name, slug)
 	s.addTaskIndexItemsLocked(page, name, slug)
+	if page.Hidden {
+		s.clearStartpageIfMatchesLocked(name, path, slug)
+	}
 	s.saveIndex()
 
 	return 0, ""
@@ -870,6 +895,7 @@ func (s *Store) DeletePage(slug, location string) (int, string) {
 
 	delete(s.pageEntries, CacheKey{name, slug})
 	delete(s.fileModTimes, fileModKey(name, entry.RelPath))
+	s.clearStartpageIfMatchesLocked(name, path, slug)
 	s.removeSearchIndexItemsLocked(name, slug)
 	s.removeTaskIndexItemsLocked(name, slug)
 	s.saveIndex()
@@ -972,6 +998,7 @@ func (s *Store) cleanupOldPageLocked(name, oldSlug, newSlug, path, newRelPath, f
 
 	if newSlug != oldSlug {
 		delete(s.pageEntries, CacheKey{name, oldSlug})
+		s.updateStartpageOnRenameLocked(name, path, oldSlug, newSlug)
 	}
 
 	if !ok || oldEntry.RelPath == newRelPath || oldEntry.RelPath == "" {
@@ -1120,6 +1147,7 @@ func (s *Store) DeleteNotePage(slug, location string) (int, string) {
 	s.mu.Lock()
 	delete(s.pageEntries, CacheKey{name, slug})
 	delete(s.fileModTimes, fileModKey(name, entry.RelPath))
+	s.clearStartpageIfMatchesLocked(name, path, slug)
 	s.mu.Unlock()
 
 	s.saveIndex()
@@ -1447,6 +1475,7 @@ func (s *Store) DeleteWhiteboardPage(slug, location string) (int, string) {
 
 	s.mu.Lock()
 	delete(s.pageEntries, CacheKey{name, slug})
+	s.clearStartpageIfMatchesLocked(name, path, slug)
 	s.mu.Unlock()
 
 	return 0, ""
@@ -1606,6 +1635,7 @@ func (s *Store) DeleteBpmnPage(slug, location string) (int, string) {
 
 	delete(s.pageEntries, CacheKey{name, slug})
 	delete(s.fileModTimes, fileModKey(name, entry.RelPath))
+	s.clearStartpageIfMatchesLocked(name, path, slug)
 	s.saveIndex()
 
 	return 0, ""

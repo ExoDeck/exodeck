@@ -1979,6 +1979,23 @@ a:hover {
   display: none;
 }
 
+.sidebar__startpage-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--color-accent);
+  opacity: 0.85;
+}
+
+.sidebar__startpage-icon .material-symbols-outlined {
+  font-size: 14px;
+}
+
+.sidebar--collapsed .sidebar__startpage-icon {
+  display: none;
+}
+
 /* --------------------------------------------------------
    Modal
    -------------------------------------------------------- */
@@ -3236,6 +3253,10 @@ a:hover {
 
 .item--link a:hover {
   color: var(--color-text);
+  text-decoration: none;
+}
+
+.item--link a:hover .item__title-text {
   text-decoration: underline;
 }
 

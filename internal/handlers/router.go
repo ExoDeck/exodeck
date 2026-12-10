@@ -91,6 +91,7 @@ func NewRouter(s *Server) http.Handler {
 		r.Put(routePageSlug, s.updatePage)
 		r.Delete(routePageSlug, s.deletePage)
 		r.Put(routePageSlug+"/archive", s.setPageArchived)
+		r.Put(routePageSlug+"/startpage", s.setPageStartpage)
 		r.Post(routePageSlug+"/move-to", s.movePageToLocation)
 
 		// Groups

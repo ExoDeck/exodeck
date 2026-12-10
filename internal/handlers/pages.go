@@ -203,6 +203,7 @@ func (s *Server) createPage(w http.ResponseWriter, r *http.Request) {
 func (s *Server) renamePage(slug, newSlug, location, locPath string, page models.Page) (int, string) {
 	oldMeta, metaStatus, _ := s.Store.GetPageMeta(slug, location)
 	wasArchived := metaStatus == 0 && oldMeta.Archived
+	wasStartpage := metaStatus == 0 && oldMeta.Startpage
 
 	if httpStatus, errMsg := s.Store.WritePage(newSlug, page, location); httpStatus != 0 {
 		return httpStatus, errMsg
@@ -221,6 +222,9 @@ func (s *Server) renamePage(slug, newSlug, location, locPath string, page models
 
 	if wasArchived {
 		_, _, _ = s.Store.SetPageArchived(newSlug, location, true) //nolint:errcheck — preserving archived state is best-effort
+	}
+	if wasStartpage && !page.Hidden && !wasArchived {
+		_, _, _ = s.Store.SetStartpage(newSlug, location) //nolint:errcheck — preserving startpage state is best-effort
 	}
 
 	return 0, ""
@@ -297,6 +301,52 @@ func (s *Server) setPageArchived(w http.ResponseWriter, r *http.Request) {
 	if httpStatus != 0 {
 		jsonError(w, httpStatus, errMsg)
 		return
+	}
+	jsonOK(w, meta)
+}
+
+func (s *Server) setPageStartpage(w http.ResponseWriter, r *http.Request) {
+	slug := chi.URLParam(r, "slug")
+	location := r.URL.Query().Get("location")
+
+	var body struct {
+		Startpage bool `json:"startpage"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+
+	if body.Startpage {
+		meta, httpStatus, errMsg := s.Store.SetStartpage(slug, location)
+		if httpStatus != 0 {
+			jsonError(w, httpStatus, errMsg)
+			return
+		}
+		jsonOK(w, meta)
+		return
+	}
+
+	name, _, httpStatus, errMsg := s.Store.ResolveWorkspace(location)
+	if httpStatus != 0 {
+		jsonError(w, httpStatus, errMsg)
+		return
+	}
+	if name == storage.DocsWorkspace {
+		jsonError(w, http.StatusForbidden, "ExoDeck workspace is read-only")
+		return
+	}
+
+	meta, httpStatus, errMsg := s.Store.GetPageMeta(slug, location)
+	if httpStatus != 0 {
+		jsonError(w, httpStatus, errMsg)
+		return
+	}
+	if meta.Startpage {
+		if _, httpStatus, errMsg := s.Store.SetStartpage("", location); httpStatus != 0 {
+			jsonError(w, httpStatus, errMsg)
+			return
+		}
+		meta.Startpage = false
 	}
 	jsonOK(w, meta)
 }
