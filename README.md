@@ -46,7 +46,11 @@ Install or update ExoDeck with a single command:
 curl -fsSL https://raw.githubusercontent.com/ExoDeck/exodeck/main/scripts/install.sh | bash
 ```
 
-Once installed, simply run `xd` from any terminal.
+Once installed, simply run `xd` from any terminal. To update an existing installation to the latest GitHub release, run:
+
+```bash
+xd update
+```
 
 #### Windows (PowerShell — No Admin Required)
 

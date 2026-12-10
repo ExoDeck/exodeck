@@ -21,6 +21,7 @@ import (
 	"github.com/ExoDeck/exodeck/internal/mcp"
 	"github.com/ExoDeck/exodeck/internal/models"
 	"github.com/ExoDeck/exodeck/internal/storage"
+	"github.com/ExoDeck/exodeck/internal/updater"
 	"github.com/ExoDeck/exodeck/internal/vault"
 )
 
@@ -45,6 +46,16 @@ func main() {
 	flag.StringVar(&configLocation, "config-location", "", "Directory for config.json, cache, and data/ (defaults to ~/.exodeck or $HOME/.exodeck)")
 	flag.BoolVar(&mcpMode, "mcp", false, "Run ExoDeck as an MCP server over stdio (stdin/stdout)")
 	flag.Parse()
+
+	updater.CleanupOldBinary()
+
+	if flag.NArg() > 0 && flag.Arg(0) == "update" {
+		if err := runUpdateCommand(Version, os.Stdout); err != nil {
+			fmt.Fprintf(os.Stderr, "Update failed: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 
 	if mcpMode {
 		log.SetOutput(os.Stderr)
@@ -123,6 +134,8 @@ func main() {
 	printBanner(Version)
 	slog.Info("ExoDeck listening", "url", fmt.Sprintf("http://localhost:%d", cfg.Port), "addr", addr)
 
+	go checkForUpdatesAsync(Version, updater.NewClient())
+
 	httpSrv := &http.Server{Addr: addr, Handler: router}
 
 	stop := make(chan os.Signal, 1)
@@ -157,6 +170,37 @@ func main() {
 
 func listenAddr(port int) string {
 	return fmt.Sprintf("127.0.0.1:%d", port)
+}
+
+func runUpdateCommand(version string, out io.Writer) error {
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	ctx, timeoutCancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer timeoutCancel()
+
+	_, err := updater.NewClient().Update(ctx, version, out)
+	return err
+}
+
+func checkForUpdatesAsync(version string, client *updater.Client) {
+	if !updater.ShouldCheckVersion(version) || client == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	res, err := client.CheckLatest(ctx, version)
+	if err != nil {
+		slog.Debug("startup update check failed", "error", err)
+		return
+	}
+	if res.UpdateAvailable {
+		slog.Info("A new version of ExoDeck is available — run 'xd update' to upgrade",
+			"current", "v"+strings.TrimPrefix(version, "v"),
+			"latest", res.LatestTag,
+			"url", res.ReleaseURL,
+		)
+	}
 }
 
 func printBanner(version string) {
