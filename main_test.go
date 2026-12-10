@@ -3,6 +3,8 @@ package main
 import (
 	"encoding/json"
 	"io/fs"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +13,7 @@ import (
 
 	"github.com/ExoDeck/exodeck/internal/models"
 	"github.com/ExoDeck/exodeck/internal/storage"
+	"github.com/ExoDeck/exodeck/internal/updater"
 )
 
 func TestPrintBanner(t *testing.T) {
@@ -251,4 +254,22 @@ func TestFrontendPWAManifestAndIcons(t *testing.T) {
 	if !strings.Contains(string(indexHTML), `href="manifest.json"`) {
 		t.Errorf("frontend/index.html does not link manifest.json")
 	}
+}
+
+func TestCheckForUpdatesAsync(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(updater.Release{
+			TagName: "v9.9.9",
+			HTMLURL: "https://github.com/ExoDeck/exodeck/releases/tag/v9.9.9",
+		})
+	}))
+	defer srv.Close()
+
+	client := updater.NewClient()
+	client.APIBaseURL = srv.URL
+
+	// Should complete cleanly without panicking for both dev and release versions.
+	checkForUpdatesAsync("dev", client)
+	checkForUpdatesAsync("1.6.5", client)
+	checkForUpdatesAsync("1.6.5", nil)
 }
