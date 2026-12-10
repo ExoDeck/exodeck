@@ -209,3 +209,46 @@ func TestEmbeddedHelpGrid(t *testing.T) {
 		}
 	}
 }
+
+func TestFrontendPWAManifestAndIcons(t *testing.T) {
+	manifestRaw, err := fs.ReadFile(FrontendFS, "frontend/manifest.json")
+	if err != nil {
+		t.Fatalf("fs.ReadFile(frontend/manifest.json): %v", err)
+	}
+
+	var manifest struct {
+		Name     string `json:"name"`
+		StartURL string `json:"start_url"`
+		Display  string `json:"display"`
+		Icons    []struct {
+			Src string `json:"src"`
+		} `json:"icons"`
+	}
+	if err := json.Unmarshal(manifestRaw, &manifest); err != nil {
+		t.Fatalf("json.Unmarshal(frontend/manifest.json): %v", err)
+	}
+	if manifest.Name == "" || manifest.StartURL == "" || manifest.Display != "standalone" {
+		t.Errorf("unexpected manifest fields: %+v", manifest)
+	}
+	if len(manifest.Icons) == 0 {
+		t.Fatal("manifest.json has no icons")
+	}
+	for _, icon := range manifest.Icons {
+		data, err := fs.ReadFile(FrontendFS, "frontend/"+icon.Src)
+		if err != nil {
+			t.Errorf("missing embedded icon %q: %v", icon.Src, err)
+			continue
+		}
+		if len(data) == 0 {
+			t.Errorf("embedded icon %q is empty", icon.Src)
+		}
+	}
+
+	indexHTML, err := fs.ReadFile(FrontendFS, "frontend/index.html")
+	if err != nil {
+		t.Fatalf("fs.ReadFile(frontend/index.html): %v", err)
+	}
+	if !strings.Contains(string(indexHTML), `href="manifest.json"`) {
+		t.Errorf("frontend/index.html does not link manifest.json")
+	}
+}
