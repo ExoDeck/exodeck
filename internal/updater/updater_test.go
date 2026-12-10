@@ -30,9 +30,17 @@ func TestCompareVersionsAndIsNewer(t *testing.T) {
 		{"1.7.0", "v1.6.5", false},
 		{"1.6.5-rc1", "v1.6.5", true},
 		{"1.6.5", "v1.6.5-rc1", false},
+		{"1.6.5-alpha", "v1.6.5-beta", true},
+		{"1.6.5-beta", "v1.6.5-alpha", false},
+		{"1.6.5+build1", "1.6.5", false},
+		{"1.6.4", "1.6.5+build1", true},
 		{"dev", "v1.6.5", false},
 		{"", "v1.6.5", false},
 		{"1.6.5", "invalid", false},
+		{"1.2", "1.2.3", false},
+		{"a.2.3", "1.2.3", false},
+		{"1.b.3", "1.2.3", false},
+		{"1.2.c", "1.2.3", false},
 	}
 
 	for _, tc := range tests {
@@ -374,5 +382,121 @@ func TestUpdateAlreadyUpToDate(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "already up to date") {
 		t.Errorf("unexpected output: %q", out.String())
+	}
+}
+
+func TestExpectedAssetNames(t *testing.T) {
+	tests := []struct {
+		goos, goarch string
+		wantArchive  string
+		wantBin      string
+		wantErr      bool
+	}{
+		{"linux", "amd64", "exodeck-v1.0.0-linux-amd64.tar.gz", "xd", false},
+		{"linux", "arm64", "exodeck-v1.0.0-linux-arm64.tar.gz", "xd", false},
+		{"darwin", "amd64", "exodeck-v1.0.0-darwin-amd64.tar.gz", "xd", false},
+		{"darwin", "arm64", "exodeck-v1.0.0-darwin-arm64.tar.gz", "xd", false},
+		{"windows", "amd64", "exodeck-v1.0.0-windows-amd64.zip", "xd.exe", false},
+		{"windows", "arm64", "exodeck-v1.0.0-windows-arm64.zip", "xd.exe", false},
+		{"linux", "386", "", "", true},
+		{"windows", "386", "", "", true},
+		{"freebsd", "amd64", "", "", true},
+	}
+
+	for _, tc := range tests {
+		arch, bin, err := expectedAssetNames("v1.0.0", tc.goos, tc.goarch)
+		if (err != nil) != tc.wantErr {
+			t.Errorf("expectedAssetNames(%s, %s) err=%v, wantErr=%v", tc.goos, tc.goarch, err, tc.wantErr)
+			continue
+		}
+		if arch != tc.wantArchive || bin != tc.wantBin {
+			t.Errorf("expectedAssetNames(%s, %s) = (%q, %q), want (%q, %q)", tc.goos, tc.goarch, arch, bin, tc.wantArchive, tc.wantBin)
+		}
+	}
+}
+
+func TestCheckLatestInvalidResponses(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Query().Get("case") {
+		case "badjson":
+			_, _ = w.Write([]byte("{invalid"))
+		default:
+			_ = json.NewEncoder(w).Encode(Release{TagName: ""})
+		}
+	}))
+	defer srv.Close()
+
+	client := NewClient()
+	client.APIBaseURL = srv.URL
+
+	if _, err := client.CheckLatest(context.Background(), "1.6.5"); err == nil {
+		t.Fatal("expected error for missing tag_name")
+	}
+
+	client.APIBaseURL = srv.URL + "/bad"
+	if _, err := client.CheckLatest(context.Background(), "1.6.5"); err == nil {
+		t.Fatal("expected error for 404 / non-matching route")
+	}
+}
+
+func TestUpdateErrorPaths(t *testing.T) {
+	// Missing expected asset in release
+	srvMissingAsset := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(Release{
+			TagName: "v1.7.0",
+			Assets:  []Asset{},
+		})
+	}))
+	defer srvMissingAsset.Close()
+
+	tmpDir := t.TempDir()
+	exePath := filepath.Join(tmpDir, "xd")
+	_ = os.WriteFile(exePath, []byte("old"), 0o700)
+
+	client := NewClient()
+	client.APIBaseURL = srvMissingAsset.URL
+	client.GOOS = "linux"
+	client.GOARCH = "amd64"
+	client.ExecutablePath = exePath
+
+	if _, err := client.Update(context.Background(), "1.6.5", nil); err == nil {
+		t.Fatal("expected error when release asset is missing")
+	}
+
+	// Archive missing binary
+	badArchive := buildTarGz(t, map[string][]byte{"README.md": []byte("no binary")})
+	archiveName := "exodeck-v1.7.0-linux-amd64.tar.gz"
+	var srvURL string
+	srvBadArchive := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/ExoDeck/exodeck/releases/latest":
+			_ = json.NewEncoder(w).Encode(Release{
+				TagName: "v1.7.0",
+				Assets: []Asset{
+					{Name: archiveName, BrowserDownloadURL: srvURL + "/dl"},
+				},
+			})
+		case "/dl":
+			_, _ = w.Write(badArchive)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srvBadArchive.Close()
+	srvURL = srvBadArchive.URL
+
+	client.APIBaseURL = srvBadArchive.URL
+	if _, err := client.Update(context.Background(), "1.6.5", nil); err == nil {
+		t.Fatal("expected error when binary is missing from tar.gz")
+	}
+}
+
+func TestCleanupOldBinaryAndResolveExecutable(t *testing.T) {
+	CleanupOldBinary()
+
+	c := NewClient()
+	exe, err := c.resolveExecutable()
+	if err != nil || exe == "" {
+		t.Fatalf("resolveExecutable() = (%q, %v), want non-empty path", exe, err)
 	}
 }

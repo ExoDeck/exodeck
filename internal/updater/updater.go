@@ -482,7 +482,7 @@ func extractFromTarGz(archivePath, targetName, destPath string) error {
 			return fmt.Errorf("reading tar entry: %w", err)
 		}
 		if hdr.Typeflag == tar.TypeReg && filepath.Base(hdr.Name) == targetName {
-			return writeLimitedFile(destPath, tr, 0o755)
+			return writeLimitedFile(destPath, tr, 0o700)
 		}
 	}
 	return fmt.Errorf("binary %q not found in archive", targetName)
@@ -503,7 +503,7 @@ func extractFromZip(archivePath, targetName, destPath string) error {
 			if err != nil {
 				return fmt.Errorf("opening %q in zip: %w", f.Name, err)
 			}
-			writeErr := writeLimitedFile(destPath, rc, 0o755)
+			writeErr := writeLimitedFile(destPath, rc, 0o700)
 			_ = rc.Close()
 			return writeErr
 		}
@@ -560,7 +560,11 @@ func replaceExecutable(newBinaryPath, targetExePath, goos string) error {
 		return fmt.Errorf("closing staged binary: %w", closeErr)
 	}
 
-	if err := os.Chmod(stagedPath, 0o755); err != nil {
+	mode := os.FileMode(0o700)
+	if info, statErr := os.Stat(targetExePath); statErr == nil {
+		mode = info.Mode().Perm()
+	}
+	if err := os.Chmod(stagedPath, mode); err != nil {
 		return fmt.Errorf("setting executable permissions: %w", err)
 	}
 
