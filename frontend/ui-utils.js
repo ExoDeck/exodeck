@@ -429,11 +429,11 @@ export async function navigateAfterPageCancel(targetLocation, state, loadPageFn,
     return;
   }
 
-  const visiblePages = (state.pages ?? []).filter(p => !p.hidden);
+  const visiblePages = (state.pages ?? []).filter(p => !p.hidden && !p.archived);
   const locPages = effectiveLocation
     ? visiblePages.filter(p => (p.location ?? '') === effectiveLocation)
     : visiblePages;
-  const first = locPages[0] ?? visiblePages[0];
+  const first = locPages.find(p => p.startpage) ?? locPages[0] ?? visiblePages[0];
   if (first) {
     await loadPageFn(first.slug, first.location ?? null);
   } else {

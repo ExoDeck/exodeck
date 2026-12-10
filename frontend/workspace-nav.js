@@ -1,5 +1,5 @@
 // workspace-nav.js — Workspace navigation overlay
-import { state, isHelpWorkspace } from './app.js';
+import { state, isHelpWorkspace, getWorkspaceStartPage } from './app.js';
 import { loadPage, renderPageList, getWorkspaceList, closeFloatingNavigator, setHeaderBreadcrumbs } from './sidebar.js';
 import { cleanupActiveNoteEditor } from './note.js';
 
@@ -244,11 +244,10 @@ async function handleResultClick(li) {
   state.currentLocation = location;
   renderPageList();
   
-  // Try to load the first page of the workspace
-  const visiblePages = state.pages.filter(p => !p.hidden && !p.archived);
-  const pagesInLoc = visiblePages.filter(p => p.location === location);
-  if (pagesInLoc && pagesInLoc.length > 0) {
-    await loadPage(pagesInLoc[0].slug, location);
+  // Try to load the workspace startpage (or first visible page)
+  const startPage = getWorkspaceStartPage(location);
+  if (startPage) {
+    await loadPage(startPage.slug, location);
   } else {
     // If empty workspace, just update URL and clear content
     cleanupActiveNoteEditor();

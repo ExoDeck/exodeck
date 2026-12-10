@@ -30,6 +30,19 @@ export function isHelpWorkspace(location) {
 export const isHelpLocation = isHelpWorkspace;
 export const API_BASE = '/api/v1';
 
+/**
+ * Resolve the startpage for a workspace, falling back to the first visible non-archived page.
+ * @param {string|null|undefined} location
+ * @param {Array} [pages]
+ * @returns {object|null}
+ */
+export function getWorkspaceStartPage(location, pages = state.pages) {
+  const candidates = (pages ?? []).filter(
+    p => !p.hidden && !p.archived && (location ? p.location === location : true)
+  );
+  return candidates.find(p => p.startpage) ?? candidates[0] ?? null;
+}
+
 // ---------------------------------------------------------------------------
 // Global state
 // ---------------------------------------------------------------------------
@@ -259,8 +272,11 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
     } else if (segments.length === 1) {
       const [slugOrLoc] = segments;
-      if (state.locations.includes(slugOrLoc)) {
-        const first = state.pages.find(p => p.location === slugOrLoc && !p.hidden && !p.archived);
+      if (state.locations.includes(slugOrLoc) || isHelpWorkspace(slugOrLoc)) {
+        const targetLoc = isHelpWorkspace(slugOrLoc)
+          ? (state.pages.find(p => isHelpWorkspace(p.location))?.location ?? 'ExoDeck')
+          : slugOrLoc;
+        const first = getWorkspaceStartPage(targetLoc);
         if (first) {
           loadPage(first.slug, first.location, 'replace').catch(console.error);
         }

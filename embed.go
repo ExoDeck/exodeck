@@ -7,5 +7,5 @@ import (
 //go:embed frontend
 var FrontendFS embed.FS
 
-//go:embed docs
+//go:embed all:docs
 var DocsFS embed.FS

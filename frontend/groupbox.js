@@ -203,7 +203,8 @@ function buildItemEl(item, originalIndex, groupIndex, slug, location, deleteMode
       a.target = '_blank';
       a.rel = 'noopener';
     }
-    a.innerHTML = `<span class="item__type-icon"><span class="material-symbols-outlined" style="font-size: 16px;" aria-hidden="true">open_in_new</span></span><span class="item__title-text">${item.title}</span>`;
+    const linkIcon = internalTarget ? 'arrow_forward' : 'open_in_new';
+    a.innerHTML = `<span class="item__type-icon"><span class="material-symbols-outlined" style="font-size: 16px;" aria-hidden="true">${linkIcon}</span></span><span class="item__title-text">${item.title}</span>`;
 
     const editBtn = document.createElement('button');
     editBtn.type = 'button';
